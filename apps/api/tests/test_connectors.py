@@ -91,3 +91,21 @@ def test_connector_endpoints() -> None:
     assert status.status_code == 200
     assert status.json()["connectors"] == 31
     assert status.json()["execution"] == "not_configured"
+
+
+def test_capability_catalog_uses_the_versioned_safe_projection() -> None:
+    client = TestClient(app)
+    response = client.get("/v1/capabilities/catalog")
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["schema_version"] == 1 and payload["read_only"] is True
+    assert payload["adapters"] == [{"id": "baryon-connector-catalog", "status": {
+        "installation": "installed", "connection": "unknown", "oauth": "not_applicable", "execution": "unavailable",
+    }}]
+    slack = next(item for item in payload["capabilities"] if item["id"] == "connector:slack")
+    assert slack["status"] == {
+        "installation": "unknown", "connection": "unknown", "oauth": "unknown", "execution": "unavailable",
+    }
+    assert {tool["id"] for tool in slack["tools"]} == {"slack.search_messages", "slack.post_message"}
+    dumped = str(payload)
+    assert "gateway_tool" not in dumped and "arguments" not in dumped and "MCP_GATEWAY" not in dumped

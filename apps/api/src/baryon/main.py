@@ -31,6 +31,7 @@ from starlette.datastructures import Headers
 from . import __version__, assistant, gateway_status, voice
 from . import web as web_pages
 from .auth import PLATFORM_ADMIN, OIDCConfig, OIDCAuthMiddleware, current_acting_service
+from .capabilities import connector_catalog_schema
 from .connectors import CONNECTOR_BY_ID, CONNECTORS, TOOLS, connector_payload, decide_tool, get_connector, get_tool, search_tools, tool_payload
 from .ingest import Acl as IngestAcl
 from .ingest import REGISTRY, chunk_document, normalize_text
@@ -2458,6 +2459,21 @@ async def list_connectors(
         "auth_types": sorted({connector.auth for connector in CONNECTORS}),
         "organization_id": principal.organization_id,
     }
+
+
+@app.get("/v1/capabilities/catalog")
+async def connector_capability_catalog(
+    x_user_id: str | None = Header(None), x_organization_id: str | None = Header(None), x_roles: str | None = Header(None),
+) -> dict:
+    """Versioned, metadata-only Baryon connector projection.
+
+    This endpoint does not inspect the gateway or credentials.  A mobile
+    secretary may combine this snapshot with its local one only through a
+    future authenticated aggregator; until then each snapshot keeps unknown
+    connection and OAuth state explicit.
+    """
+    principal_from_headers(x_user_id, x_organization_id, x_roles)
+    return connector_catalog_schema(CONNECTORS)
 
 
 @app.get("/v1/connectors/{connector_id}")
