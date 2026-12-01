@@ -648,6 +648,7 @@ class Call:
 
 SETTINGS_PATH = "/v1/voice/settings"
 SETTINGS_OPS = {  # app request -> secretary HTTP call (apps/secretary/secretary/profile.py)
+    "capabilities.get": ("GET", "/v1/capabilities"),  # read-only inventory; never executes a tool
     "profile.get": ("GET", "/v1/profile"),
     "profile.put": ("PUT", "/v1/profile"),
     "memory.add": ("POST", "/v1/memories"),

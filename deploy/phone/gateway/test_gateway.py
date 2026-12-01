@@ -603,6 +603,8 @@ def test_settings_requests_are_relayed_to_the_secretary_and_nothing_else() -> No
         assert seen[-1][:2] == ("DELETE", "/v1/goals/a1b2")
         await relay('{"id": 8, "op": "board.get"}')
         assert seen[-1][:2] == ("GET", "/v1/board")
+        await relay('{"id": 9, "op": "capabilities.get"}')
+        assert seen[-1][:2] == ("GET", "/v1/capabilities")
         assert (await relay("not json"))["ok"] is False
     asyncio.run(run())
 

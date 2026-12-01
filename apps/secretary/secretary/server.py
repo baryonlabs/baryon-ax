@@ -9,6 +9,7 @@ signed in) and is reached only by the Baryon AX API, which authenticates the own
     POST   /v1/sessions/{id}/interrupt      barge-in: stop the current answer
     DELETE /v1/sessions/{id}
     GET    /v1/profile                      about me, how to work for me, memories, MCP on/off (profile.py)
+    GET    /v1/capabilities                 safe, read-only inventory for the phone settings screen
     PUT    /v1/profile                      {about?, usage?, mcp?: [names]}
     POST   /v1/memories                     {text}                    -> the new memory
     DELETE /v1/memories/{id}
@@ -249,6 +250,38 @@ def get_profile() -> Profile:
 async def read_profile(authorization: str | None = Header(None)) -> dict:
     require_key(authorization)
     return get_profile().public()
+
+
+@app.get("/v1/capabilities")
+async def capabilities(authorization: str | None = Header(None)) -> dict:
+    """Describe what this secretary can do without exposing credentials or tool configuration.
+
+    This is deliberately an inventory, not an execution endpoint.  The phone can use it to
+    explain the confirmation boundary before a user starts a conversation; all actual tools
+    remain mediated by :func:`policy.decide` in a live session.
+    """
+    require_key(authorization)
+    connections = get_profile().public()["mcp"]
+    enabled = [item["name"] for item in connections if item["enabled"] and item["installed"]]
+    return {
+        "version": 1,
+        "items": [
+            {"id": "conversation", "label": "대화와 정보 찾기", "available": True,
+             "execution": "auto", "detail": "읽기 전용 조회는 바로 실행해요."},
+            {"id": "mcp", "label": "연결된 업무 도구", "available": bool(enabled),
+             "execution": "confirm", "detail": "연결마다 권한이 다르고, 변경 작업은 확인을 받아요.",
+             "enabled": enabled},
+            {"id": "goals", "label": "백그라운드 목표 에이전트", "available": goal_manager is not None,
+             "execution": "confirm", "detail": "작업을 맡기기 전에 확인하고, 작업 공간 밖 접근과 외부 전송을 막아요."},
+            {"id": "notifications", "label": "휴대폰 알림", "available": notifier is not None,
+             "execution": "auto", "detail": "내 휴대폰 알림과 예약을 관리해요."},
+        ],
+        "safety": [
+            {"action": "auto", "label": "조회", "detail": "읽기 전용 도구만 바로 실행"},
+            {"action": "confirm", "label": "확인", "detail": "메시지 전송, 파일 변경, 작업 위임 등은 음성 확인 후 실행"},
+            {"action": "deny", "label": "차단", "detail": "강제 삭제·강제 푸시 같은 파괴적 명령은 실행하지 않음"},
+        ],
+    }
 
 
 @app.put("/v1/profile")
