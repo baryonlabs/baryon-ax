@@ -56,8 +56,12 @@ class _SecretaryPageState extends State<SecretaryPage> {
     });
     final answer = jsonDecode(raw ?? '{}') as Map<String, dynamic>;
     if (answer['ok'] != true) {
+      final failure = answer['error'];
+      final message = failure is Map
+          ? '${failure['message'] ?? '요청이 실패했어요'}${failure['retry'] == null ? '' : ' ${failure['retry']}'}'
+          : failure as String? ?? '요청이 실패했어요';
       if (mounted) {
-        setState(() => error = answer['error'] as String? ?? '요청이 실패했어요');
+        setState(() => error = message);
       }
       return null;
     }

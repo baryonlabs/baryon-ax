@@ -33,6 +33,7 @@ from .notify import notify_tools
 from .profile import claude_mcp_servers, memory_tools
 from .screen import screen_tools
 from .slack_tools import slack_tools
+from .contracts import CallerIdentity
 
 logger = logging.getLogger("secretary")
 
@@ -186,9 +187,11 @@ def result_text(content: object) -> str:
 class Session:
     def __init__(self, client_factory: Callable[[Any], Any], *, owner: str, cwd: str, model: str, mcp_names: list[str],
                  options_factory: Callable[..., Any] = build_options, goals: Any = None, profile: Any = None,
-                 effort: str | None = None, fallback: str | None = None, notifier: Any = None) -> None:
+                 effort: str | None = None, fallback: str | None = None, notifier: Any = None,
+                 caller: CallerIdentity | None = None) -> None:
         self.id = uuid.uuid4().hex
         self.owner = owner
+        self.caller = caller
         self.created = self.last_active = time.time()
         self.events: asyncio.Queue[dict] = asyncio.Queue()
         self.pending: dict | None = None
@@ -237,8 +240,8 @@ class Session:
         Returns how it was used: confirm | answer | interrupt | queued."""
         self.last_active = time.time()
         text = text.strip()
-        logger.info("turn session=%s source=%s chars=%d images=%d pending=%s busy=%s text=%s", self.id, source, len(text),
-                    len(images or []), (self.pending or {}).get("id", "-"), self.busy, shown(text))
+        logger.info("turn session=%s source=%s chars=%d images=%d pending=%s busy=%s caller=%s text=%s", self.id, source, len(text),
+                    len(images or []), (self.pending or {}).get("id", "-"), self.busy, self._caller_log(), shown(text))
         if source == "button" and not self.pending:
             logger.warning("confirm button session=%s for=%s but no confirmation is open", self.id, confirm_id or "-")
         if images:  # a photo is always a new request, never a yes or no
@@ -250,8 +253,8 @@ class Session:
                 logger.warning("confirm button session=%s for=%s but the open one is %s", self.id, confirm_id, pending["id"])
             # A yes/no word is logged as is; anything longer is what the person said, hidden by default.
             raw = json.dumps(text[:40], ensure_ascii=False) if answer is not None else shown(text)
-            logger.info("confirm answer session=%s id=%s tool=%s source=%s raw=%s parsed=%s", self.id, pending["id"],
-                        pending["tool"], source, raw, answer)
+            logger.info("confirm answer session=%s id=%s tool=%s source=%s raw=%s parsed=%s caller=%s", self.id, pending["id"],
+                        pending["tool"], source, raw, answer, self._caller_log())
             if answer is not None:
                 self._resolve_pending(answer, f"{source} answer")
                 return "confirm"
@@ -363,8 +366,9 @@ class Session:
         from claude_agent_sdk import PermissionResultAllow, PermissionResultDeny
 
         decision = decide(tool, tool_input)
-        logger.info("tool %s -> %s %s", tool, decision.action,
-                    json.dumps(tool_input, ensure_ascii=False)[:300] if log_text() else f"keys={sorted(tool_input)}")
+        logger.info("tool %s -> %s %s caller=%s", tool, decision.action,
+                    json.dumps(tool_input, ensure_ascii=False)[:300] if log_text() else f"keys={sorted(tool_input)}",
+                    self._caller_log())
         if decision.action == "auto":
             return PermissionResultAllow()
         if decision.action == "deny":
@@ -375,7 +379,8 @@ class Session:
         confirm_id = uuid.uuid4().hex[:8]
         prompt = confirmation_prompt(tool, tool_input)
         entry = self.pending = {"id": confirm_id, "tool": tool, "prompt": prompt, "future": future}
-        logger.info("confirm asked session=%s id=%s tool=%s prompt=%s", self.id, confirm_id, tool, shown(prompt))
+        logger.info("confirm asked session=%s id=%s tool=%s prompt=%s caller=%s", self.id, confirm_id, tool, shown(prompt),
+                    self._caller_log())
         self.emit({"type": "confirm", "id": confirm_id, "prompt": prompt, "tool": tool})
         try:
             allowed = await asyncio.wait_for(future, CONFIRM_TIMEOUT)
@@ -385,8 +390,8 @@ class Session:
         finally:
             if self.pending and self.pending["id"] == confirm_id:
                 self.pending = None
-        logger.info("confirm resolved session=%s id=%s tool=%s result=%s by=%s", self.id, confirm_id, tool,
-                    "allow" if allowed else "deny", entry.get("reason", "unknown"))
+        logger.info("confirm resolved session=%s id=%s tool=%s result=%s by=%s caller=%s", self.id, confirm_id, tool,
+                    "allow" if allowed else "deny", entry.get("reason", "unknown"), self._caller_log())
         self.emit({"type": "confirmed", "id": confirm_id, "allow": allowed, "tool": tool})
         if allowed:
             return PermissionResultAllow()
@@ -397,3 +402,6 @@ class Session:
             self.pending["reason"] = reason
             self.pending["future"].set_result(allow)
         self.pending = None
+
+    def _caller_log(self) -> dict[str, object]:
+        return self.caller.audit_fields() if self.caller else {}

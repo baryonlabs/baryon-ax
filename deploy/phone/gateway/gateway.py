@@ -143,7 +143,9 @@ class HttpSecretary:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
         self.client = httpx.AsyncClient(timeout=httpx.Timeout(30.0, read=None),
-                                        headers={"Authorization": f"Bearer {settings.secretary_key}"})
+                                        headers={"Authorization": f"Bearer {settings.secretary_key}",
+                                                 "X-Baryon-Principal": settings.owner,
+                                                 "X-Baryon-Roles": "member"})
         self.id = ""
 
     async def start(self) -> None:
@@ -662,6 +664,14 @@ SETTINGS_OPS = {  # app request -> secretary HTTP call (apps/secretary/secretary
 }
 
 
+def relay_error(code: str, message: str, retry: str, request_id: object = None) -> dict:
+    """Phone-safe failure contract; it intentionally never repeats a device token or upstream body."""
+    result: dict[str, Any] = {"ok": False, "error": {"code": code, "message": message, "retry": retry}}
+    if request_id is not None:
+        result["id"] = request_id
+    return result
+
+
 async def settings_request(client: httpx.AsyncClient, base_url: str, message: str) -> dict:
     """One request from the app's "비서에게 알려 주기" screen, relayed to the secretary.
     Only these operations pass; the device token never reaches the secretary, and the secretary
@@ -669,25 +679,33 @@ async def settings_request(client: httpx.AsyncClient, base_url: str, message: st
     try:
         request = json.loads(message)
     except ValueError:
-        return {"ok": False, "error": "bad json"}
+        return relay_error("invalid_input", "요청을 처리할 수 없어요.", "입력을 확인한 뒤 다시 시도해 주세요.")
     request_id = request.get("id")
     op = SETTINGS_OPS.get(str(request.get("op", "")))
     if not op:
-        return {"id": request_id, "ok": False, "error": "unknown op"}
+        return relay_error("forbidden", "허용되지 않은 요청이에요.", "지원되는 기능을 사용해 주세요.", request_id)
     method, path = op
     # The one id a path may carry (a memory, a goal, a notification): hex letters and digits only.
     memory_id = re.sub(r"[^0-9a-f]", "", str(request.get("target") or request.get("memory", "")))[:32]
     if "{id}" in path and not memory_id:
-        return {"id": request_id, "ok": False, "error": "id required"}
+        return relay_error("invalid_input", "요청을 처리할 수 없어요.", "입력을 확인한 뒤 다시 시도해 주세요.", request_id)
     body = {key: request[key] for key in ("about", "usage", "mcp", "text", "brain", "goal_brain", "title", "when", "alarm")
             if key in request}
     try:
         response = await client.request(method, base_url + path.format(id=memory_id),
                                         json=body if method in {"PUT", "POST"} else None)
     except httpx.HTTPError:
-        return {"id": request_id, "ok": False, "error": "secretary unreachable"}
+        return relay_error("unavailable", "비서에 연결할 수 없어요.", "잠시 후 다시 시도해 주세요.", request_id)
     if response.status_code >= 400:
-        return {"id": request_id, "ok": False, "error": f"secretary said {response.status_code}"}
+        try:
+            upstream = response.json().get("error", {})
+        except ValueError:
+            upstream = {}
+        code = str(upstream.get("code") or ("approval_required" if response.status_code == 409 else
+                                               "forbidden" if response.status_code in {401, 403} else
+                                               "invalid_input" if response.status_code in {400, 404, 422} else "unavailable"))
+        return relay_error(code, str(upstream.get("message") or "요청을 처리할 수 없어요."),
+                           str(upstream.get("retry") or "잠시 후 다시 시도해 주세요."), request_id)
     return {"id": request_id, "ok": True, "data": response.json()}
 
 
@@ -824,7 +842,9 @@ async def serve(settings: Settings | None = None) -> None:
             return None
 
         settings_client = httpx.AsyncClient(timeout=15.0,
-                                            headers={"Authorization": f"Bearer {settings.secretary_key}"})
+                                            headers={"Authorization": f"Bearer {settings.secretary_key}",
+                                                     "X-Baryon-Principal": settings.owner,
+                                                     "X-Baryon-Roles": "member"})
 
         relay = NotifyRelay(settings_client, settings.secretary_url)
         relay_task = asyncio.create_task(relay.follow())  # noqa: RUF006 - runs as long as the gateway

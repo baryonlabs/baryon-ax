@@ -4024,25 +4024,37 @@ class AssistantTurn(BaseModel):
 def assistant_principal(x_user_id: str | None, x_organization_id: str | None, x_roles: str | None) -> Principal:
     principal = principal_from_headers(x_user_id, x_organization_id, x_roles)
     if not assistant_config.enabled:
-        raise HTTPException(503, "voice secretary is not configured (SECRETARY_URL, SECRETARY_API_KEY, SECRETARY_OWNERS)")
+        raise HTTPException(503, {"code": "unavailable", "message": "Voice secretary is unavailable.",
+                                  "retry": "Check the assistant configuration and try again."})
     if not assistant_config.allowed(principal.user_id):
-        raise HTTPException(403, "the voice secretary is limited to its owners")
+        raise HTTPException(403, {"code": "forbidden", "message": "You cannot use this voice secretary.",
+                                  "retry": "Use an authorized account."})
     return principal
 
 
 def owned_session(session_id: str, principal: Principal) -> str:
     if not _SESSION_ID.fullmatch(session_id) or assistant_sessions.get(session_id) != principal.user_id:
-        raise HTTPException(404, "unknown session")
+        raise HTTPException(404, {"code": "invalid_input", "message": "That assistant session is unavailable.",
+                                  "retry": "Start a new session."})
     return session_id
 
 
-async def assistant_call(method: str, path: str, **kwargs) -> dict:
+async def assistant_call(method: str, path: str, principal: Principal, **kwargs) -> dict:
     try:
-        status, body = await assistant.call(assistant_config, method, path, **kwargs)
+        status, body = await assistant.call(assistant_config, method, path,
+                                            headers=assistant.provenance_headers(principal, current_acting_service()), **kwargs)
     except assistant.AssistantUnavailable as error:
-        raise HTTPException(503, str(error)) from error
+        raise HTTPException(503, {"code": "unavailable", "message": "Voice secretary is unavailable.",
+                                  "retry": "Try again shortly."}) from error
     if status >= 400:
-        raise HTTPException(status if status in (400, 404, 409, 429) else 502, f"voice secretary: {body.get('detail', status)}")
+        detail = body.get("error") if isinstance(body.get("error"), dict) else {}
+        code = str(detail.get("code") or ("approval_required" if status == 409 else
+                                            "forbidden" if status in {401, 403} else
+                                            "invalid_input" if status in {400, 404, 422} else "unavailable"))
+        retry = str(detail.get("retry") or "Try again shortly.")
+        message = str(detail.get("message") or "Voice secretary could not complete the request.")
+        raise HTTPException(status if status in (400, 403, 404, 409, 429) else 503,
+                            {"code": code, "message": message, "retry": retry})
     return body
 
 
@@ -4060,10 +4072,11 @@ async def assistant_start(
 ) -> dict:
     principal = assistant_principal(x_user_id, x_organization_id, x_roles)
     rate_limiter.check(f"assistant:{principal.organization_id}:{principal.user_id}")
-    body = await assistant_call("POST", "/v1/sessions", json={"owner": principal.user_id}, timeout=60.0)
+    body = await assistant_call("POST", "/v1/sessions", principal, json={"owner": principal.user_id}, timeout=60.0)
     session_id = str(body.get("id", ""))
     if not _SESSION_ID.fullmatch(session_id):
-        raise HTTPException(502, "voice secretary returned an invalid session")
+        raise HTTPException(503, {"code": "unavailable", "message": "Voice secretary is unavailable.",
+                                  "retry": "Try again shortly."})
     assistant_sessions[session_id] = principal.user_id
     audit.emit("assistant.session_started", principal, session_id, model=body.get("model"))
     return {"id": session_id, "model": body.get("model")}
@@ -4077,7 +4090,7 @@ async def assistant_turn(
     principal = assistant_principal(x_user_id, x_organization_id, x_roles)
     owned_session(session_id, principal)
     rate_limiter.check(f"assistant:{principal.organization_id}:{principal.user_id}")
-    result = await assistant_call("POST", f"/v1/sessions/{session_id}/turn", json={"text": body.text})
+    result = await assistant_call("POST", f"/v1/sessions/{session_id}/turn", principal, json={"text": body.text})
     audit.emit("assistant.turn", principal, session_id, characters=len(body.text), used=result.get("used"))
     return {"used": result.get("used")}
 
@@ -4088,7 +4101,7 @@ async def assistant_interrupt(
     x_user_id: str | None = Header(None), x_organization_id: str | None = Header(None), x_roles: str | None = Header(None),
 ) -> dict:
     principal = assistant_principal(x_user_id, x_organization_id, x_roles)
-    await assistant_call("POST", f"/v1/sessions/{owned_session(session_id, principal)}/interrupt")
+    await assistant_call("POST", f"/v1/sessions/{owned_session(session_id, principal)}/interrupt", principal)
     return {"ok": True}
 
 
@@ -4100,7 +4113,7 @@ async def assistant_end(
     principal = assistant_principal(x_user_id, x_organization_id, x_roles)
     owned_session(session_id, principal)
     assistant_sessions.pop(session_id, None)
-    await assistant_call("DELETE", f"/v1/sessions/{session_id}")
+    await assistant_call("DELETE", f"/v1/sessions/{session_id}", principal)
     audit.emit("assistant.session_ended", principal, session_id)
     return {"ok": True}
 
@@ -4117,9 +4130,10 @@ async def assistant_events(
         try:
             async with httpx.AsyncClient(timeout=httpx.Timeout(10.0, read=None)) as client:
                 async with client.stream("GET", f"{assistant_config.base_url}/v1/sessions/{session_id}/events",
-                                         headers=assistant_config.headers()) as upstream:
+                                         headers={**assistant_config.headers(),
+                                                  **assistant.provenance_headers(principal, current_acting_service())}) as upstream:
                     if upstream.status_code != 200:
-                        yield f"data: {json.dumps({'type': 'error', 'message': f'secretary {upstream.status_code}'})}\n\n"
+                        yield f"data: {json.dumps({'type': 'error', 'error': {'code': 'unavailable', 'message': 'Voice secretary is unavailable.', 'retry': 'Try again shortly.'}})}\n\n"
                         return
                     async for line in upstream.aiter_lines():
                         if line.startswith(":"):
@@ -4135,7 +4149,7 @@ async def assistant_events(
                                        tool=str(event.get("tool", ""))[:120], allow=bool(event.get("allow")))
                         yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
         except httpx.HTTPError as error:
-            yield f"data: {json.dumps({'type': 'error', 'message': type(error).__name__})}\n\n"
+            yield f"data: {json.dumps({'type': 'error', 'error': {'code': 'unavailable', 'message': 'Voice secretary is unavailable.', 'retry': 'Try again shortly.'}})}\n\n"
 
     return StreamingResponse(relay(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})

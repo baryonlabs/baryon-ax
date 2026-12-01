@@ -596,7 +596,9 @@ def test_settings_requests_are_relayed_to_the_secretary_and_nothing_else() -> No
         assert (await relay('{"id": 3, "op": "memory.add", "text": "기억"}'))["data"]["id"] == "abc123"
         assert (await relay('{"id": 4, "op": "memory.delete", "memory": "../../v1/sessions"}'))["ok"] is False
         assert seen[-1][1] == "/v1/memories/1e"  # "../../v1/sessions" reduced to its hex letters: no path tricks
-        assert (await relay('{"id": 5, "op": "sessions.delete"}')) == {"id": 5, "ok": False, "error": "unknown op"}
+        denied = await relay('{"id": 5, "op": "sessions.delete"}')
+        assert denied["id"] == 5 and denied["error"]["code"] == "forbidden"
+        assert "token" not in json.dumps(denied, ensure_ascii=False)
         await relay('{"id": 6, "op": "goal.answer", "target": "3", "text": "30분"}')
         assert seen[-1] == ("POST", "/v1/goals/3/answer", '{"text":"30분"}')
         await relay('{"id": 7, "op": "goal.cancel", "target": "../a1b2"}')
@@ -605,7 +607,7 @@ def test_settings_requests_are_relayed_to_the_secretary_and_nothing_else() -> No
         assert seen[-1][:2] == ("GET", "/v1/board")
         await relay('{"id": 9, "op": "capabilities.get"}')
         assert seen[-1][:2] == ("GET", "/v1/capabilities")
-        assert (await relay("not json"))["ok"] is False
+        assert (await relay("not json"))["error"]["code"] == "invalid_input"
     asyncio.run(run())
 
 

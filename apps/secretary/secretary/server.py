@@ -44,8 +44,9 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Callable
 
-from fastapi import FastAPI, Header, HTTPException
-from fastapi.responses import StreamingResponse
+from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from . import logs
@@ -53,6 +54,7 @@ from .goals import Goal, GoalManager
 from .notify import Notifier, public
 from .profile import Profile
 from .session import Session
+from .contracts import CallerIdentity, error as contract_error
 
 logs.setup(os.getenv("LOG_LEVEL", "INFO"))
 logger = logging.getLogger("secretary")
@@ -134,6 +136,27 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title="Baryon AX voice secretary", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+
+
+def public_error(status: int) -> dict[str, str]:
+    """Stable caller-safe errors. Keep upstream exception text out of the phone."""
+    if status in {401, 403}:
+        return contract_error("forbidden", "요청 권한이 없어요.", "로그인과 접근 권한을 확인해 주세요.")
+    if status == 409:
+        return contract_error("approval_required", "사용자 승인이 필요해요.", "화면의 승인 요청을 확인해 주세요.")
+    if status in {400, 404, 422}:
+        return contract_error("invalid_input", "요청을 처리할 수 없어요.", "입력을 확인한 뒤 다시 시도해 주세요.")
+    return contract_error("unavailable", "비서를 지금 사용할 수 없어요.", "잠시 후 다시 시도해 주세요.")
+
+
+@app.exception_handler(HTTPException)
+async def secretary_http_error(_: Request, exc: HTTPException) -> JSONResponse:
+    return JSONResponse({"error": public_error(exc.status_code)}, status_code=exc.status_code)
+
+
+@app.exception_handler(RequestValidationError)
+async def secretary_validation_error(_: Request, __: RequestValidationError) -> JSONResponse:
+    return JSONResponse({"error": public_error(422)}, status_code=422)
 
 
 def require_key(authorization: str | None) -> None:
@@ -309,8 +332,11 @@ async def delete_memory(memory_id: str, authorization: str | None = Header(None)
 
 
 @app.post("/v1/sessions")
-async def start(body: StartBody, authorization: str | None = Header(None)) -> dict:
+async def start(body: StartBody, request: Request, authorization: str | None = Header(None)) -> dict:
     require_key(authorization)
+    caller = CallerIdentity.from_headers(request.headers)
+    if caller and caller.principal != body.owner:
+        raise HTTPException(403, "caller does not own this session")
     if len(sessions) >= MAX_SESSIONS:
         # Free the oldest idle conversation of the same owner before refusing.
         idle = [s for s in sessions.values() if s.owner == body.owner and not s.busy]
@@ -329,7 +355,7 @@ async def start(body: StartBody, authorization: str | None = Header(None)) -> di
     if brain.get("effort"):
         extra.update(effort=brain["effort"], fallback=brain["fallback"])
     session = Session(client_factory, owner=body.owner, cwd=CWD, model=brain["model"], mcp_names=mcp_names,
-                      **extra, **session_kwargs)
+                      caller=caller, **extra, **session_kwargs)
     try:
         await session.start()
     except Exception as error:

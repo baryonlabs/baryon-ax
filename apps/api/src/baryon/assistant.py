@@ -9,6 +9,7 @@ and every conversation is tied to the user who started it.
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass, field
 
 import httpx
@@ -43,10 +44,28 @@ class AssistantUnavailable(Exception):
     pass
 
 
+_IDENTITY_VALUE = re.compile(r"[A-Za-z0-9:._@-]{1,128}")
+
+
+def provenance_headers(principal, delegated_by: str | None = None) -> dict[str, str]:
+    """Forward only verified, non-secret caller provenance to the secretary."""
+    headers: dict[str, str] = {}
+    for name, value in (("X-Baryon-Principal", str(principal.user_id)),
+                        ("X-Baryon-Organization", str(principal.organization_id)),
+                        ("X-Baryon-Delegated-By", str(delegated_by or ""))):
+        if value and _IDENTITY_VALUE.fullmatch(value):
+            headers[name] = value
+    roles = sorted(str(role) for role in principal.roles)
+    if roles and all(_IDENTITY_VALUE.fullmatch(role) for role in roles):
+        headers["X-Baryon-Roles"] = ",".join(roles)
+    return headers
+
+
 async def call(config: AssistantConfig, method: str, path: str, *, timeout: float = 30.0, **kwargs) -> tuple[int, dict]:
+    extra_headers = kwargs.pop("headers", {})
     try:
         async with httpx.AsyncClient(timeout=timeout) as client:
-            response = await client.request(method, f"{config.base_url}{path}", headers=config.headers(), **kwargs)
+            response = await client.request(method, f"{config.base_url}{path}", headers={**config.headers(), **extra_headers}, **kwargs)
     except httpx.HTTPError as error:
         raise AssistantUnavailable(f"voice secretary unreachable: {type(error).__name__}") from error
     try:

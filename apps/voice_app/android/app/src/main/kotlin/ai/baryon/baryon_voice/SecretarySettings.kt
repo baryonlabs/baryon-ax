@@ -40,8 +40,14 @@ object SecretarySettings {
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                val reason = if (response?.code == 401) "기기 토큰이 맞지 않아요" else "서버에 연결할 수 없어요"
-                answer(JSONObject().put("ok", false).put("error", reason).toString())
+                val failure = if (response?.code == 401) {
+                    JSONObject().put("code", "forbidden").put("message", "기기 토큰이 맞지 않아요.")
+                        .put("retry", "설정에서 기기 토큰을 확인해 주세요.")
+                } else {
+                    JSONObject().put("code", "unavailable").put("message", "서버에 연결할 수 없어요.")
+                        .put("retry", "잠시 후 다시 시도해 주세요.")
+                }
+                answer(JSONObject().put("ok", false).put("error", failure).toString())
             }
         })
     }
