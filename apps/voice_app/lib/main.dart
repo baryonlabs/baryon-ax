@@ -302,14 +302,28 @@ class _HomeShellState extends State<HomeShell> {
 /// idle: nothing open · typing: text-only conversation · connected/muted: voice call.
 enum Line { idle, connecting, typing, connected, muted, ended }
 
+/// Model reasoning is transport metadata, never conversation content.
+///
+/// Some backends can accidentally prefix an answer with a `<think>` block.
+/// Strip complete and unterminated blocks here as a last client-side privacy
+/// boundary, including when old messages are loaded from local history.
+String suppressReasoning(String text) => text
+    .replaceAll(
+      RegExp(r'<think\b[^>]*>[\s\S]*?(?:</think\s*>|$)', caseSensitive: false),
+      '',
+    )
+    .replaceAll(RegExp(r'</think\s*>?', caseSensitive: false), '')
+    .trim();
+
 class Message {
   Message(
     this.fromMe,
-    this.text, {
+    String text, {
     DateTime? at,
     this.shown,
     List<Map<String, dynamic>>? cards,
-  }) : at = at ?? DateTime.now(),
+  }) : text = fromMe ? text : suppressReasoning(text),
+       at = at ?? DateTime.now(),
        cards = cards ?? [];
   final bool fromMe;
   String text;
@@ -371,6 +385,13 @@ class History {
       if (raw == null) return [];
       return (jsonDecode(raw) as List)
           .map((item) => Message.fromJson(item as Map<String, dynamic>))
+          .where(
+            (message) =>
+                message.fromMe ||
+                message.text.isNotEmpty ||
+                message.cards.isNotEmpty ||
+                message.shown != null,
+          )
           .toList();
     } catch (_) {
       return [];
@@ -735,20 +756,22 @@ class _CallScreenState extends State<CallScreen> {
           liveText += event['delta'] as String? ?? '';
           working = true;
         case 'said':
-          final text = event['text'] as String? ?? '';
-          if (replyOpen && messages.isNotEmpty && !messages.last.fromMe) {
-            messages.last.text = messages.last.text.isEmpty
-                ? text
-                : '${messages.last.text} $text';
-          } else {
-            messages.add(Message(false, text));
+          final text = suppressReasoning(event['text'] as String? ?? '');
+          if (text.isNotEmpty) {
+            if (replyOpen && messages.isNotEmpty && !messages.last.fromMe) {
+              messages.last.text = messages.last.text.isEmpty
+                  ? text
+                  : '${messages.last.text} $text';
+            } else {
+              messages.add(Message(false, text));
+            }
+            replyOpen = true;
+            if (inCall) {
+              speaking = true;
+              status = '말하는 중';
+            }
+            remember();
           }
-          replyOpen = true;
-          if (inCall) {
-            speaking = true;
-            status = '말하는 중';
-          }
-          remember();
         case 'agent_done':
           working = false;
           if (!speaking) replyOpen = false;
