@@ -11,10 +11,14 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   final calls = <MethodCall>[];
   var alertsOn = true;
+  var boardFailure = false;
+  var approvalFailure = false;
 
   setUp(() {
     calls.clear();
     alertsOn = true;
+    boardFailure = false;
+    approvalFailure = false;
     SharedPreferences.setMockInitialValues({});
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(const MethodChannel('baryon/voice'), (
@@ -34,6 +38,17 @@ void main() {
               'updated': 0,
             };
             if (request['op'] == 'board.get') {
+              if (boardFailure) {
+                return jsonEncode({
+                  'id': 1,
+                  'ok': false,
+                  'error': {
+                    'code': 'unavailable',
+                    'message': '비서를 지금 사용할 수 없어요.',
+                    'retry': '잠시 후 다시 시도해 주세요.',
+                  },
+                });
+              }
               return jsonEncode({
                 'id': 1,
                 'ok': true,
@@ -66,6 +81,15 @@ void main() {
                     },
                   ],
                   'waiting': [goal],
+                  'approvals': approvalFailure
+                      ? [
+                          {
+                            'id': 'receipt-1',
+                            'summary': '알림 보내기: 점심',
+                            'target': '내 휴대폰',
+                          },
+                        ]
+                      : [],
                 },
               });
             }
@@ -86,6 +110,17 @@ void main() {
                 'id': 1,
                 'ok': true,
                 'data': {'ok': true},
+              });
+            }
+            if (request['op'] == 'execution.approve' && approvalFailure) {
+              return jsonEncode({
+                'id': 1,
+                'ok': false,
+                'error': {
+                  'code': 'approval_required',
+                  'message': '사용자 승인이 필요해요.',
+                  'retry': '화면의 승인 요청을 확인해 주세요.',
+                },
               });
             }
             if (request['op'] == 'capabilities.get') {
@@ -387,7 +422,8 @@ void main() {
     expect(find.textContaining('파괴적 명령은 실행하지 않음'), findsOneWidget);
     expect(
       calls.any(
-        (call) => call.method == 'secretary' &&
+        (call) =>
+            call.method == 'secretary' &&
             (jsonDecode(call.arguments['request'] as String) as Map)['op'] ==
                 'capabilities.get',
       ),
@@ -650,4 +686,26 @@ void main() {
     });
     expect(find.text('26번 작업 어떻게 됐어?'), findsOneWidget);
   });
+
+  testWidgets(
+    'gateway contract errors are shown safely for board and approval',
+    (tester) async {
+      boardFailure = true;
+      await tester.pumpWidget(const BaryonVoiceApp());
+      await tester.pumpAndSettle();
+      expect(find.text('비서를 지금 사용할 수 없어요. 잠시 후 다시 시도해 주세요.'), findsWidgets);
+
+      boardFailure = false;
+      approvalFailure = true;
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      await tester.pumpWidget(const BaryonVoiceApp());
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('알림 보내기: 점심'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('확인하고 실행'));
+      await tester.pumpAndSettle();
+      expect(find.text('사용자 승인이 필요해요. 화면의 승인 요청을 확인해 주세요.'), findsWidgets);
+    },
+  );
 }
