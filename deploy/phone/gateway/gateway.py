@@ -651,6 +651,12 @@ class Call:
 SETTINGS_PATH = "/v1/voice/settings"
 SETTINGS_OPS = {  # app request -> secretary HTTP call (apps/secretary/secretary/profile.py)
     "capabilities.get": ("GET", "/v1/capabilities"),  # read-only inventory; never executes a tool
+    "execution.operations": ("GET", "/v1/executions/operations"),
+    "execution.pending": ("GET", "/v1/executions/pending"),
+    "execution.request": ("POST", "/v1/executions"),
+    "execution.get": ("GET", "/v1/executions/{id}"),
+    "execution.approve": ("POST", "/v1/executions/{id}/approval"),
+    "execution.cancel": ("POST", "/v1/executions/{id}/cancel"),
     "profile.get": ("GET", "/v1/profile"),
     "profile.put": ("PUT", "/v1/profile"),
     "memory.add": ("POST", "/v1/memories"),
@@ -685,14 +691,17 @@ async def settings_request(client: httpx.AsyncClient, base_url: str, message: st
     if not op:
         return relay_error("forbidden", "허용되지 않은 요청이에요.", "지원되는 기능을 사용해 주세요.", request_id)
     method, path = op
-    # The one id a path may carry (a memory, a goal, a notification): hex letters and digits only.
-    memory_id = re.sub(r"[^0-9a-f]", "", str(request.get("target") or request.get("memory", "")))[:32]
-    if "{id}" in path and not memory_id:
+    # Existing records are hex; broker receipts are opaque URL-safe ids.  Neither permits a path separator.
+    source_id = str(request.get("target") or request.get("memory", ""))
+    target_id = (re.sub(r"[^A-Za-z0-9_-]", "", source_id)[:64] if str(request.get("op", "")).startswith("execution.")
+                 else re.sub(r"[^0-9a-f]", "", source_id)[:32])
+    if "{id}" in path and not target_id:
         return relay_error("invalid_input", "요청을 처리할 수 없어요.", "입력을 확인한 뒤 다시 시도해 주세요.", request_id)
-    body = {key: request[key] for key in ("about", "usage", "mcp", "text", "brain", "goal_brain", "title", "when", "alarm")
+    body = {key: request[key] for key in ("about", "usage", "mcp", "text", "brain", "goal_brain", "title", "when", "alarm",
+                                           "operation", "arguments", "idempotency_key", "approve")
             if key in request}
     try:
-        response = await client.request(method, base_url + path.format(id=memory_id),
+        response = await client.request(method, base_url + path.format(id=target_id),
                                         json=body if method in {"PUT", "POST"} else None)
     except httpx.HTTPError:
         return relay_error("unavailable", "비서에 연결할 수 없어요.", "잠시 후 다시 시도해 주세요.", request_id)

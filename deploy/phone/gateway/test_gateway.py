@@ -608,6 +608,8 @@ def test_settings_requests_are_relayed_to_the_secretary_and_nothing_else() -> No
         await relay('{"id": 9, "op": "capabilities.get"}')
         assert seen[-1][:2] == ("GET", "/v1/capabilities")
         assert (await relay("not json"))["error"]["code"] == "invalid_input"
+        await relay('{"id": 10, "op": "execution.approve", "target": "a_B-1", "approve": true, "token": "x"}')
+        assert seen[-1] == ("POST", "/v1/executions/a_B-1/approval", '{"approve":true}')
     asyncio.run(run())
 
 

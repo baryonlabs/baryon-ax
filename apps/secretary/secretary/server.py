@@ -51,6 +51,8 @@ from pydantic import BaseModel, Field
 
 from . import logs
 from .capabilities import capability_schema
+from .execution_broker import ExecutionBroker, Operation
+from .execution_routes import make_router
 from .goals import Goal, GoalManager
 from .notify import Notifier, public
 from .profile import Profile
@@ -84,6 +86,7 @@ session_kwargs: dict[str, Any] = {}
 goal_manager: GoalManager | None = None
 profile: Profile | None = None
 notifier: Notifier | None = None
+execution_broker = ExecutionBroker()
 
 GOAL_SPOKEN = {
     "done": "{number}번 '{title}' 작업이 끝났어요. 보고: {summary}",
@@ -118,11 +121,23 @@ async def reap_idle() -> None:
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    global goal_manager, profile, notifier
+    global goal_manager, profile, notifier, execution_broker
     if profile is None:
         profile = Profile(STATE_DIR, MCP_NAMES)
     if notifier is None:
         notifier = Notifier(STATE_DIR)
+    if not execution_broker.operations:
+        async def notify_owner(arguments: dict[str, Any]) -> dict:
+            item = get_notifier().add(arguments["title"], arguments.get("text", ""), arguments.get("when"),
+                                      arguments.get("alarm", False), source="execution-broker")
+            return {"notification_id": item["id"]}
+        execution_broker.register(Operation(
+            "phone.notify",
+            {"title": {"type": "string", "required": True, "max": 120},
+             "text": {"type": "string", "max": 600}, "when": {"type": "string", "max": 40},
+             "alarm": {"type": "boolean"}},
+            lambda values: ("내 휴대폰", f"알림 보내기: {values['title']}"), notify_owner,
+        ))
     ticker = asyncio.create_task(notifier.run())
     if goal_manager is None and "options_factory" not in session_kwargs:
         goal_manager = GoalManager(STATE_DIR, client_factory, on_goal, model=MODEL, max_parallel=MAX_GOALS,
@@ -165,6 +180,9 @@ def require_key(authorization: str | None) -> None:
     token = (authorization or "").removeprefix("Bearer ").strip()
     if not API_KEY or not hmac.compare_digest(token.encode(), API_KEY.encode()):
         raise HTTPException(401, "invalid secretary key")
+
+
+app.include_router(make_router(require_key, lambda: execution_broker))
 
 
 def get_session(session_id: str) -> Session:
@@ -230,6 +248,7 @@ async def board(authorization: str | None = Header(None)) -> dict:
         "closed": [goal.brief() for goal in goals if goal.status not in active][:30],
         "reminders": [dict(public(item), status=item["status"]) for item in notifier.pending()] if notifier else [],
         "waiting": [goal.brief() for goal in goals if goal.status == "needs_input"],
+        "approvals": execution_broker.pending(),
     }
 
 
