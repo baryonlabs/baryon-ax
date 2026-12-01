@@ -50,6 +50,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from . import logs
+from .capabilities import capability_schema
 from .goals import Goal, GoalManager
 from .notify import Notifier, public
 from .profile import Profile
@@ -277,16 +278,22 @@ async def read_profile(authorization: str | None = Header(None)) -> dict:
 
 @app.get("/v1/capabilities")
 async def capabilities(authorization: str | None = Header(None)) -> dict:
-    """Describe what this secretary can do without exposing credentials or tool configuration.
+    """Return schema v1 plus the established phone discovery projection.
 
-    This is deliberately an inventory, not an execution endpoint.  The phone can use it to
-    explain the confirmation boundary before a user starts a conversation; all actual tools
-    remain mediated by :func:`policy.decide` in a live session.
+    ``version`` and ``items`` remain for clients shipped with the original
+    discovery endpoint. New clients should consume the versioned schema
+    fields; neither view authorizes execution or exposes configuration.
     """
     require_key(authorization)
-    connections = get_profile().public()["mcp"]
+    profile_public = get_profile().public()
+    schema = capability_schema(
+        profile_public,
+        goals_available=goal_manager is not None,
+        notifications_available=notifier is not None,
+    )
+    connections = profile_public["mcp"]
     enabled = [item["name"] for item in connections if item["enabled"] and item["installed"]]
-    return {
+    return schema | {
         "version": 1,
         "items": [
             {"id": "conversation", "label": "대화와 정보 찾기", "available": True,
@@ -298,11 +305,6 @@ async def capabilities(authorization: str | None = Header(None)) -> dict:
              "execution": "confirm", "detail": "작업을 맡기기 전에 확인하고, 작업 공간 밖 접근과 외부 전송을 막아요."},
             {"id": "notifications", "label": "휴대폰 알림", "available": notifier is not None,
              "execution": "auto", "detail": "내 휴대폰 알림과 예약을 관리해요."},
-        ],
-        "safety": [
-            {"action": "auto", "label": "조회", "detail": "읽기 전용 도구만 바로 실행"},
-            {"action": "confirm", "label": "확인", "detail": "메시지 전송, 파일 변경, 작업 위임 등은 음성 확인 후 실행"},
-            {"action": "deny", "label": "차단", "detail": "강제 삭제·강제 푸시 같은 파괴적 명령은 실행하지 않음"},
         ],
     }
 

@@ -290,14 +290,14 @@ def test_http_requires_key_and_runs_a_turn(api) -> None:
 
 def test_capability_inventory_requires_key_and_hides_connection_configuration(api, monkeypatch, tmp_path) -> None:
     config = tmp_path / "claude.json"
-    config.write_text(json.dumps({"mcpServers": {"kb-baryon": {"command": "kb", "env": {"TOKEN": "secret"}}}}))
+    config.write_text(json.dumps({"mcpServers": {"kb-baryon": {"command": "kb", "env": {"TOKEN": "credential-secret"}}}}))
     monkeypatch.setenv("SECRETARY_CLAUDE_CONFIG", str(config))
     assert api.get("/v1/capabilities").status_code == 401
     body = api.get("/v1/capabilities", headers=AUTH).json()
     assert body["version"] == 1
     assert next(item for item in body["items"] if item["id"] == "mcp")["enabled"] == ["kb-baryon"]
     assert any(item["action"] == "deny" for item in body["safety"])
-    assert "secret" not in json.dumps(body)
+    assert "credential-secret" not in json.dumps(body)
 
 
 def test_http_binds_forwarded_identity_and_returns_safe_contract_errors(api) -> None:
@@ -412,6 +412,28 @@ def test_profile_from_the_app_reaches_the_next_call(api, monkeypatch, tmp_path) 
     reloaded = Profile(tmp_path, [])  # saved on disk, private
     assert reloaded.data["about"].startswith("바리온랩스") and reloaded.data["memories"] == []
     assert oct((tmp_path / "profile.json").stat().st_mode & 0o777) == "0o600"
+
+
+def test_capability_inventory_is_versioned_and_does_not_disclose_mcp_configuration(api, monkeypatch, tmp_path) -> None:
+    config = tmp_path / "claude.json"
+    config.write_text(json.dumps({"mcpServers": {
+        "private-mcp": {"command": "unsafe-command", "url": "https://private.example", "env": {"TOKEN": "secret-value"}},
+    }}))
+    monkeypatch.setenv("SECRETARY_CLAUDE_CONFIG", str(config))
+
+    assert api.get("/v1/capabilities").status_code == 401
+    payload = api.get("/v1/capabilities", headers=AUTH).json()
+    assert payload["schema_version"] == 1 and payload["read_only"] is True
+    assert {adapter["id"] for adapter in payload["adapters"]} == {
+        "secretary-mcp-profile", "baryon-connector-catalog",
+    }
+    mcp = next(item for item in payload["capabilities"] if item["id"] == "mcp:private-mcp")
+    assert mcp["status"] == {
+        "installation": "installed", "connection": "not_connected", "oauth": "unknown", "execution": "unavailable",
+    }
+    assert mcp["tools"] == [] and mcp["tool_inventory"] == "unknown"
+    dumped = json.dumps(payload)
+    assert "secret-value" not in dumped and "unsafe-command" not in dumped and "private.example" not in dumped
 
 
 def test_memory_tools_are_auto_allowed_only_for_the_secretarys_own_server() -> None:
