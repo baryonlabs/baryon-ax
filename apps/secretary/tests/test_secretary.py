@@ -288,6 +288,18 @@ def test_http_requires_key_and_runs_a_turn(api) -> None:
     assert api.post(f"/v1/sessions/{session_id}/turn", headers=AUTH, json={"text": "x"}).status_code == 404
 
 
+def test_capability_inventory_requires_key_and_hides_connection_configuration(api, monkeypatch, tmp_path) -> None:
+    config = tmp_path / "claude.json"
+    config.write_text(json.dumps({"mcpServers": {"kb-baryon": {"command": "kb", "env": {"TOKEN": "secret"}}}}))
+    monkeypatch.setenv("SECRETARY_CLAUDE_CONFIG", str(config))
+    assert api.get("/v1/capabilities").status_code == 401
+    body = api.get("/v1/capabilities", headers=AUTH).json()
+    assert body["version"] == 1
+    assert next(item for item in body["items"] if item["id"] == "mcp")["enabled"] == ["kb-baryon"]
+    assert any(item["action"] == "deny" for item in body["safety"])
+    assert "secret" not in json.dumps(body)
+
+
 def test_session_limit_reuses_idle_session_of_same_owner(api, monkeypatch) -> None:
     monkeypatch.setattr(server, "MAX_SESSIONS", 1)
     first = api.post("/v1/sessions", headers=AUTH, json={"owner": "me"}).json()["id"]

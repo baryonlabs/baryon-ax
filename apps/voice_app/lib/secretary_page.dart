@@ -27,6 +27,8 @@ class _SecretaryPageState extends State<SecretaryPage> {
   List<Map<String, dynamic>> connections = [];
   List<Map<String, dynamic>> brains = [];
   List<Map<String, dynamic>> goalBrains = [];
+  List<Map<String, dynamic>> capabilities = [];
+  List<Map<String, dynamic>> safety = [];
   String brain = 'default';
   String goalBrain = 'deep';
   bool loading = true;
@@ -98,10 +100,19 @@ class _SecretaryPageState extends State<SecretaryPage> {
   Future<void> load() async {
     setState(() => loading = true);
     final profile = await ask({'op': 'profile.get'});
+    final inventory = await ask({'op': 'capabilities.get'});
     if (!mounted) return;
     setState(() {
       loading = false;
       if (profile != null) show(profile);
+      capabilities = [
+        for (final item in inventory?['items'] as List? ?? const [])
+          Map<String, dynamic>.from(item as Map),
+      ];
+      safety = [
+        for (final item in inventory?['safety'] as List? ?? const [])
+          Map<String, dynamic>.from(item as Map),
+      ];
     });
   }
 
@@ -207,6 +218,42 @@ class _SecretaryPageState extends State<SecretaryPage> {
                       ),
                     ),
                   const _Intro(),
+                  if (capabilities.isNotEmpty) ...[
+                    section('할 수 있는 일', '이 휴대폰과 연결된 비서의 현재 역량이에요'),
+                    for (final item in capabilities)
+                      ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        leading: Icon(
+                          item['available'] == true
+                              ? Icons.check_circle_outline
+                              : Icons.pause_circle_outline,
+                          color: item['available'] == true
+                              ? scheme.primary
+                              : scheme.outline,
+                        ),
+                        title: Text(item['label'] as String? ?? ''),
+                        subtitle: Text(
+                          item['detail'] as String? ?? '',
+                          style: small,
+                        ),
+                        trailing: Text(
+                          item['execution'] == 'auto' ? '바로 실행' : '확인 필요',
+                          style: small,
+                        ),
+                      ),
+                    if (safety.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 4),
+                        child: Text(
+                          safety
+                              .map(
+                                (item) => '${item['label']}: ${item['detail']}',
+                              )
+                              .join('\n'),
+                          style: small,
+                        ),
+                      ),
+                  ],
                   section('나에 대해', '비서가 나를 알고 대화하도록. 이름·호칭, 하는 일, 진행 중인 일'),
                   TextField(
                     key: const Key('about'),

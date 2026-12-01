@@ -88,6 +88,31 @@ void main() {
                 'data': {'ok': true},
               });
             }
+            if (request['op'] == 'capabilities.get') {
+              return jsonEncode({
+                'id': 1,
+                'ok': true,
+                'data': {
+                  'version': 1,
+                  'items': [
+                    {
+                      'id': 'goals',
+                      'label': '백그라운드 목표 에이전트',
+                      'available': true,
+                      'execution': 'confirm',
+                      'detail': '작업을 맡기기 전에 확인해요.',
+                    },
+                  ],
+                  'safety': [
+                    {
+                      'action': 'deny',
+                      'label': '차단',
+                      'detail': '파괴적 명령은 실행하지 않음',
+                    },
+                  ],
+                },
+              });
+            }
             final data = switch (request['op']) {
               'memory.add' => {
                 'id': 'b1',
@@ -358,6 +383,16 @@ void main() {
     expect(find.text('음성 비서를 만드는 사람'), findsOneWidget);
     expect(find.text('아침엔 PR부터'), findsOneWidget);
     expect(find.text('말로 기억함'), findsOneWidget);
+    expect(find.text('백그라운드 목표 에이전트'), findsOneWidget);
+    expect(find.textContaining('파괴적 명령은 실행하지 않음'), findsOneWidget);
+    expect(
+      calls.any(
+        (call) => call.method == 'secretary' &&
+            (jsonDecode(call.arguments['request'] as String) as Map)['op'] ==
+                'capabilities.get',
+      ),
+      isTrue,
+    );
 
     await tester.enterText(find.byKey(const Key('usage')), '답은 두 문장으로');
     await tester.pump();
