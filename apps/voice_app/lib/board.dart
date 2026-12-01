@@ -179,12 +179,63 @@ class _TaskBoardState extends State<TaskBoard> {
     }
   }
 
+  Future<void> openApproval(Map<String, dynamic> item) async {
+    final approve = await showModalBottomSheet<bool>(
+      context: context,
+      showDragHandle: true,
+      builder: (context) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                item['summary'] as String? ?? '업무 실행',
+                style: Theme.of(context).textTheme.titleLarge,
+              ),
+              const SizedBox(height: 8),
+              Text('대상: ${item['target'] as String? ?? ''}'),
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: () => Navigator.pop(context, false),
+                      child: const Text('거부'),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: FilledButton(
+                      onPressed: () => Navigator.pop(context, true),
+                      child: const Text('확인하고 실행'),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (approve != null) {
+      await secretaryRequest({
+        'op': 'execution.approve',
+        'target': item['id'],
+        'approve': approve,
+      });
+      refresh();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final progress = list('in_progress');
     final closed = list('closed');
     final reminders = list('reminders');
+    final approvals = list('approvals');
     final waiting = list('waiting');
     final shownClosed = showAllClosed ? closed : closed.take(5).toList();
     return SafeArea(
@@ -234,6 +285,23 @@ class _TaskBoardState extends State<TaskBoard> {
                 ),
               ],
             ),
+            if (approvals.isNotEmpty) ...[
+              const SizedBox(height: 16),
+              Text(
+                '확인이 필요한 업무',
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+              for (final item in approvals)
+                Card(
+                  child: ListTile(
+                    leading: const Icon(Icons.verified_user_outlined),
+                    title: Text(item['summary'] as String? ?? '업무 실행'),
+                    subtitle: Text(item['target'] as String? ?? ''),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () => openApproval(item),
+                  ),
+                ),
+            ],
             if (problem != null && board.isEmpty)
               Card(
                 margin: const EdgeInsets.only(top: 12),
