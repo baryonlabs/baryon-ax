@@ -88,6 +88,7 @@ notifier: Notifier | None = None
 GOAL_SPOKEN = {
     "done": "{number}번 '{title}' 작업이 끝났어요. 보고: {summary}",
     "failed": "{number}번 '{title}' 작업이 실패했어요. {summary}",
+    "unavailable": "{number}번 '{title}' 작업을 시작하지 않았어요. {summary}",
     "needs_input": "{number}번 '{title}' 에이전트가 물어봐요: {question}",
 }
 

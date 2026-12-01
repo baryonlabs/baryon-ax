@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .policy import DENY_BASH
+from .sandbox import SandboxAdapter, SandboxPolicy, command_allowed, configured_adapter
 
 logger = logging.getLogger("secretary.goals")
 
@@ -52,8 +53,7 @@ EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 # Leaving the machine is the secretary's job, with a spoken yes. A goal agent never does it.
 OUTWARD = re.compile(r"\bgit\s+push\b|\bgh\s+(?:pr|release|issue|repo)\s+(?:create|merge|edit|close|delete)|\bnpm\s+publish\b"
                      r"|\btwine\s+upload\b|\bdocker\s+push\b|\bssh\b|\bscp\b|\brsync\b.*:|\bcurl\b.*(?:-X\s*(?:POST|PUT|DELETE)|--data|-d\s)")
-PACKAGE_REGISTRIES = ["pypi.org", "files.pythonhosted.org", "registry.npmjs.org", "pub.dev", "storage.googleapis.com"]
-STATUSES = ("queued", "running", "needs_input", "done", "failed", "cancelled", "interrupted")
+STATUSES = ("queued", "running", "needs_input", "done", "failed", "unavailable", "cancelled", "interrupted")
 
 
 @dataclass
@@ -116,12 +116,13 @@ class GoalManager:
     def __init__(self, state_dir: Path, client_factory: Callable[[Any], Any], notify: Callable[[Goal, str], None], *,
                  model: str = "sonnet", max_parallel: int = 3, options_factory: Callable[..., Any] | None = None,
                  make_worktree: Callable[[Goal], None] | None = None,
-                 brain: Callable[[], dict] | None = None) -> None:
+                 brain: Callable[[], dict] | None = None, sandbox: SandboxAdapter | None = None) -> None:
         self.state_file = state_dir / "goals.json"
         self.client_factory = client_factory
         self.notify = notify  # (goal, event) -> None; event: started | step | needs_input | done | failed | cancelled
         self.model = model
         self.brain = brain  # () -> {"model", "effort", "fallback"}: the owner's choice in the app, read per goal
+        self.sandbox = sandbox or configured_adapter()
         self.slots = asyncio.Semaphore(max_parallel)
         self.options_factory = options_factory or self._options
         self.make_worktree = make_worktree or self._make_worktree
@@ -221,27 +222,38 @@ class GoalManager:
             except Exception as error:
                 self._update(goal, "failed", status="failed", summary=f"작업 공간을 만들지 못했어요: {error}"[:200])
                 return
+            # Check the OS/container boundary before creating an SDK process.
+            # Policy checks alone never authorize host execution.
+            policy = self._sandbox_policy(goal)
+            available = self.sandbox.availability(policy)
+            if not available.available:
+                self._update(goal, "unavailable", status="unavailable",
+                             summary=f"안전한 실행 샌드박스를 사용할 수 없어요: {available.reason}"[:300])
+                return
             self._update(goal, "started", status="running")
             client = self.client_factory(self.options_factory(goal, self._permission(goal), self._ask_tool(goal)))
             text = ""
             try:
-                await client.connect()
+                await asyncio.wait_for(client.connect(), timeout=policy.limits.wall_seconds)
                 await client.query(GOAL_PROMPT.format(goal=goal.goal, done_when=goal.done_when,
                                                       worktree=goal.worktree, branch=goal.branch))
-                async for message in client.receive_response():
-                    kind = type(message).__name__
-                    if kind == "AssistantMessage":
-                        for block in message.content:
-                            name = type(block).__name__
-                            if name == "TextBlock":
-                                text = block.text
-                            elif name == "ToolUseBlock" and block.name not in ("TodoWrite", "ToolSearch"):
-                                step = describe_step(block.name, block.input or {})
-                                self._update(goal, "step", steps=(goal.steps + [step])[-20:])
-                    elif kind == "ResultMessage":
-                        goal.cost_usd = getattr(message, "total_cost_usd", None)
-                        if getattr(message, "is_error", False):
-                            raise RuntimeError(getattr(message, "result", "") or "agent error")
+                async def receive() -> None:
+                    nonlocal text
+                    async for message in client.receive_response():
+                        kind = type(message).__name__
+                        if kind == "AssistantMessage":
+                            for block in message.content:
+                                name = type(block).__name__
+                                if name == "TextBlock":
+                                    text = block.text[:policy.limits.output_bytes]
+                                elif name == "ToolUseBlock" and block.name not in ("TodoWrite", "ToolSearch"):
+                                    step = describe_step(block.name, block.input or {})
+                                    self._update(goal, "step", steps=(goal.steps + [step])[-20:])
+                        elif kind == "ResultMessage":
+                            goal.cost_usd = getattr(message, "total_cost_usd", None)
+                            if getattr(message, "is_error", False):
+                                raise RuntimeError(getattr(message, "result", "") or "agent error")
+                await asyncio.wait_for(receive(), timeout=policy.limits.wall_seconds)
                 self._update(goal, "done", status="done", question="", summary=re.sub(r"\s+", " ", text).strip()[:600])
             except asyncio.CancelledError:
                 raise
@@ -259,6 +271,9 @@ class GoalManager:
             from claude_agent_sdk import PermissionResultAllow, PermissionResultDeny
 
             action, reason = goal_permission(goal, tool, tool_input)
+            if action == "allow" and tool == "Bash" and not command_allowed(str(tool_input.get("command", "")),
+                                                                              self._sandbox_policy(goal)):
+                action, reason = "deny", "Command is outside the sandbox command allow-list."
             logger.info("goal %s tool %s -> %s", goal.id, tool, action)
             return PermissionResultAllow() if action == "allow" else PermissionResultDeny(message=reason)
         return can_use_tool
@@ -300,11 +315,18 @@ class GoalManager:
             setting_sources=[],
             can_use_tool=can_use_tool,
             mcp_servers={"goal": create_sdk_mcp_server("goal", tools=[ask_user])},
-            sandbox={"enabled": True, "autoAllowBashIfSandboxed": False, "allowUnsandboxedCommands": False,
-                     "network": {"allowedDomains": PACKAGE_REGISTRIES}},
+            sandbox=self.sandbox.sdk_settings(self._sandbox_policy(goal)),
+            max_buffer_size=self._sandbox_policy(goal).limits.output_bytes,
             system_prompt={"type": "preset", "preset": "claude_code"},
             max_turns=200,
         )
+
+    @staticmethod
+    def _sandbox_policy(goal: Goal) -> SandboxPolicy:
+        git_dir = subprocess.run(["git", "-C", goal.repo, "rev-parse", "--git-common-dir"], capture_output=True,
+                                 text=True).stdout.strip()
+        git_dir = git_dir if os.path.isabs(git_dir) else os.path.join(goal.repo, git_dir)
+        return SandboxPolicy(workspace=Path(goal.worktree).resolve(), git_metadata=Path(git_dir).resolve())
 
     @staticmethod
     def _make_worktree(goal: Goal) -> None:

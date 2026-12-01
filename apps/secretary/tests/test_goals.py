@@ -8,6 +8,7 @@ import pytest
 
 from secretary import goals as goals_module
 from secretary.goals import Goal, GoalManager, goal_permission
+from secretary.sandbox import SandboxAvailability
 from secretary.session import Session
 
 
@@ -69,13 +70,23 @@ class FakeGoalAgent:
             FakeGoalAgent.running -= 1
 
 
+class TestSandbox:
+    """A no-process adapter used only to exercise the contract in unit tests."""
+    def availability(self, policy):
+        return SandboxAvailability(True)
+
+    def sdk_settings(self, policy):
+        return {"enabled": True, "network": {"allowedDomains": list(policy.egress_domains)}}
+
+
 def manager(tmp_path, events: list, **kwargs) -> GoalManager:
     def make_worktree(goal: Goal) -> None:
         goal.worktree = str(tmp_path / f"wt-{goal.id}")
 
+    sandbox = kwargs.pop("sandbox", TestSandbox())
     return GoalManager(tmp_path / "state", FakeGoalAgent, lambda goal, event: events.append((goal.id, event, goal.status)),
                        options_factory=lambda goal, can_use_tool, ask: {"can_use_tool": can_use_tool, "ask": ask},
-                       make_worktree=make_worktree, **kwargs)
+                       make_worktree=make_worktree, sandbox=sandbox, **kwargs)
 
 
 async def wait_until(predicate, timeout: float = 3.0) -> None:
@@ -152,6 +163,36 @@ def test_cancel_and_restart_keep_an_honest_list(tmp_path) -> None:
 def test_goal_agent_permissions(tool: str, tool_input: dict, action: str) -> None:
     goal = Goal(id="g1", title="t", goal="g", done_when="d", repo="/w/repo", worktree="/w/goal")
     assert goal_permission(goal, tool, tool_input)[0] == action
+
+
+def test_goal_fails_closed_when_no_os_sandbox_is_available(tmp_path) -> None:
+    class MissingSandbox:
+        def availability(self, policy):
+            return SandboxAvailability(False, "container runtime unavailable")
+
+        def sdk_settings(self, policy):
+            raise AssertionError("must not construct SDK options")
+
+    async def run() -> None:
+        events: list = []
+        goals = manager(tmp_path, events, sandbox=MissingSandbox())
+        goal = goals.start("격리 확인", "무엇이든 실행", "", str(tmp_path))
+        await wait_until(lambda: goal.status == "unavailable")
+        assert "container runtime unavailable" in goal.summary
+        assert events[-1][1:] == ("unavailable", "unavailable")
+    asyncio.run(run())
+
+
+def test_goal_runtime_enforces_the_command_allow_list(tmp_path) -> None:
+    async def run() -> None:
+        events: list = []
+        goals = manager(tmp_path, events)
+        goal = Goal(id="g", title="t", goal="g", done_when="d", repo=str(tmp_path), worktree=str(tmp_path / "wt"))
+        permission = goals._permission(goal)
+        assert type(await permission("Bash", {"command": "pytest -q"})).__name__ == "PermissionResultAllow"
+        assert type(await permission("Bash", {"command": "sh -c 'id'"})).__name__ == "PermissionResultDeny"
+        assert type(await permission("Bash", {"command": "git status; id"})).__name__ == "PermissionResultDeny"
+    asyncio.run(run())
 
 
 # --- the resident secretary announces background results ----------------------------------
