@@ -25,6 +25,18 @@ Future<Map<String, dynamic>> secretaryRequest(
   }
 }
 
+String secretaryFailure(Map<String, dynamic> answer) {
+  final failure = answer['error'];
+  if (failure is Map) {
+    final message = failure['message'];
+    final retry = failure['retry'];
+    if (message is String && message.isNotEmpty) {
+      return retry is String && retry.isNotEmpty ? '$message $retry' : message;
+    }
+  }
+  return failure is String && failure.isNotEmpty ? failure : '비서에 연결할 수 없어요';
+}
+
 String ago(num? seconds) {
   if (seconds == null || seconds == 0) return '';
   final then = DateTime.fromMillisecondsSinceEpoch((seconds * 1000).round());
@@ -105,7 +117,7 @@ class _TaskBoardState extends State<TaskBoard> {
         board = Map<String, dynamic>.from(answer['data'] as Map);
         problem = null;
       } else {
-        problem = answer['error'] as String? ?? '비서에 연결할 수 없어요';
+        problem = secretaryFailure(answer);
       }
     });
   }
@@ -220,11 +232,20 @@ class _TaskBoardState extends State<TaskBoard> {
       ),
     );
     if (approve != null) {
-      await secretaryRequest({
+      final answer = await secretaryRequest({
         'op': 'execution.approve',
         'target': item['id'],
         'approve': approve,
       });
+      if (!mounted) return;
+      if (answer['ok'] != true) {
+        final message = secretaryFailure(answer);
+        setState(() => problem = message);
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(message)));
+        return;
+      }
       refresh();
     }
   }
