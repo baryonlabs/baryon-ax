@@ -53,6 +53,9 @@ def test_owner_runs_a_conversation_and_audit_has_no_transcript(secretary) -> Non
     started = client.post("/v1/assistant/sessions", headers=OWNER).json()
     assert started["id"] == SESSION and json.loads(secretary[-1].content) == {"owner": "owner"}
     assert secretary[-1].headers["authorization"] == "Bearer sec-key"
+    assert secretary[-1].headers["x-baryon-principal"] == "owner"
+    assert secretary[-1].headers["x-baryon-organization"] == "org"
+    assert secretary[-1].headers["x-baryon-roles"] == "member"
     turn = client.post(f"/v1/assistant/sessions/{SESSION}/turn", headers=OWNER, json={"text": "오늘 메일 요약해줘"})
     assert turn.json() == {"used": "answer"}
     with client.stream("GET", f"/v1/assistant/sessions/{SESSION}/events", headers=OWNER) as response:
@@ -76,4 +79,16 @@ def test_other_users_and_unknown_sessions_are_refused(secretary) -> None:
 def test_not_configured(monkeypatch) -> None:
     monkeypatch.setattr(main, "assistant_config", assistant.AssistantConfig("", "", frozenset()))
     assert client.get("/v1/assistant/status", headers=OWNER).json() == {"enabled": False, "allowed": False}
-    assert client.post("/v1/assistant/sessions", headers=OWNER).status_code == 503
+    response = client.post("/v1/assistant/sessions", headers=OWNER)
+    assert response.status_code == 503
+    assert response.json()["detail"]["code"] == "unavailable"
+
+
+def test_delegated_caller_provenance_reaches_secretary_without_credentials(secretary) -> None:
+    delegated = {"X-User-Id": "phone-gateway", "X-On-Behalf-Of": "owner", "X-Organization-Id": "org",
+                 "X-On-Behalf-Of-Roles": "member", "X-Acting-Service": "phone-gateway"}
+    assert client.post("/v1/assistant/sessions", headers=delegated).status_code == 200
+    headers = secretary[-1].headers
+    assert headers["x-baryon-principal"] == "owner"
+    assert headers["x-baryon-delegated-by"] == "phone-gateway"
+    assert "sec-key" not in json.dumps(audit("assistant.session_started"), ensure_ascii=False)

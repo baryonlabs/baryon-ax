@@ -300,6 +300,23 @@ def test_capability_inventory_requires_key_and_hides_connection_configuration(ap
     assert "secret" not in json.dumps(body)
 
 
+def test_http_binds_forwarded_identity_and_returns_safe_contract_errors(api) -> None:
+    headers = {**AUTH, "X-Baryon-Principal": "me", "X-Baryon-Organization": "org",
+               "X-Baryon-Roles": "member", "X-Baryon-Delegated-By": "phone-gateway"}
+    response = api.post("/v1/sessions", headers=headers, json={"owner": "me"})
+    assert response.status_code == 200
+    session = server.sessions[response.json()["id"]]
+    assert session.caller and session.caller.audit_fields() == {
+        "principal": "me", "organization": "org", "roles": ["member"], "delegated_by": "phone-gateway",
+    }
+    denied = api.post("/v1/sessions", headers=headers, json={"owner": "other"})
+    assert denied.status_code == 403
+    assert denied.json()["error"]["code"] == "forbidden"
+    malformed = api.post("/v1/sessions", headers=AUTH, json={"owner": ""})
+    assert malformed.status_code == 422
+    assert malformed.json()["error"]["code"] == "invalid_input"
+
+
 def test_session_limit_reuses_idle_session_of_same_owner(api, monkeypatch) -> None:
     monkeypatch.setattr(server, "MAX_SESSIONS", 1)
     first = api.post("/v1/sessions", headers=AUTH, json={"owner": "me"}).json()["id"]
