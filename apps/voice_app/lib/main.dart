@@ -12,6 +12,7 @@ import 'alerts_settings.dart';
 import 'board.dart';
 import 'cards.dart';
 import 'face.dart';
+import 'model_catalog_page.dart';
 import 'secretary_page.dart';
 
 /// 바리온 비서: talk to your voice secretary hands-free, or type to it.
@@ -1259,7 +1260,22 @@ class _CallScreenState extends State<CallScreen> {
                     }
                   },
                 ),
-                section('대화 · 연결'),
+                section('대화 · 모델 · 연결'),
+                Card(
+                  margin: const EdgeInsets.only(bottom: 4),
+                  child: ListTile(
+                    key: const Key('model-catalog'),
+                    leading: const Icon(Icons.smart_toy_outlined),
+                    title: const Text('대화 모델'),
+                    subtitle: const Text('홍교수 Top-10 모델 선택 · 설치'),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => const ModelCatalogPage(),
+                      ),
+                    ),
+                  ),
+                ),
                 ListTile(
                   key: const Key('clear-history'),
                   contentPadding: EdgeInsets.zero,
