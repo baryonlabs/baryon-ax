@@ -15,6 +15,7 @@ per turn. Each turn's output is turned into small events that a voice client spe
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -39,6 +40,10 @@ logger = logging.getLogger("secretary")
 
 CONFIRM_TIMEOUT = float(os.getenv("SECRETARY_CONFIRM_TIMEOUT", "120"))
 INTERRUPT_GRACE = 5.0  # seconds to let an interrupted turn wind down before the next starts
+# If the model has not made a spoken response by this point, acknowledge the
+# end of the utterance.  This protects the voice UX from model/tool startup
+# stalls without adding chatter to quick turns.
+FIRST_RESPONSE_SLO_SECONDS = 0.35
 SILENT_TOOLS = {"ToolSearch", "TodoWrite", "mcp__screen__show"}  # bookkeeping, and the screen card itself: nothing to say aloud
 IMAGE_TYPES = {"image/jpeg", "image/png", "image/webp", "image/gif"}
 STOP_WORDS = {"멈춰", "그만", "중지", "스톱", "stop", "취소"}
@@ -300,18 +305,45 @@ class Session:
         self.busy = True
         self.turns += 1
         started = time.perf_counter()
+        first_response_ms: int | None = None
         self._last_status = ""
+
+        def emit_response(event: dict) -> None:
+            """Emit an event and annotate the first spoken response latency.
+
+            ``done`` and screen-only activity deliberately do not qualify: the
+            caller needs something that can be spoken after end-of-utterance.
+            """
+            nonlocal first_response_ms
+            if event.get("type") in {"text", "status", "confirm", "error"} and first_response_ms is None:
+                first_response_ms = int((time.perf_counter() - started) * 1000)
+                event = {**event, "first_response_ms": first_response_ms}
+            self.emit(event)
+
+        async def acknowledge_if_slow() -> None:
+            await asyncio.sleep(FIRST_RESPONSE_SLO_SECONDS)
+            if first_response_ms is None and not self.closed:
+                # One neutral acknowledgment is less disruptive than speaking
+                # immediately on every short answer, and prevents silent waits.
+                self._last_status = "확인할게요."
+                emit_response({"type": "status", "text": self._last_status, "tool": "system"})
+
+        acknowledgement = asyncio.create_task(acknowledge_if_slow())
         try:
             await self._client.query(user_message(text, images) if images else text)
             async for message in self._client.receive_response():
-                self._translate(message, started)
+                self._translate(message, started, emit=emit_response)
         except asyncio.CancelledError:
             raise
         except Exception as error:  # report to the caller instead of dropping the line silently
             logger.exception("turn failed")
-            self.emit({"type": "error", "message": str(error)[:200]})
-            self.emit({"type": "done", "cost_usd": None, "ms": int((time.perf_counter() - started) * 1000)})
+            emit_response({"type": "error", "message": str(error)[:200]})
+            self.emit({"type": "done", "cost_usd": None, "ms": int((time.perf_counter() - started) * 1000),
+                       "first_response_ms": first_response_ms})
         finally:
+            acknowledgement.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await acknowledgement
             self.busy = False
         if self.notices and not self.closed and not self.pending:
             self._task = asyncio.create_task(self._run(self._notice_prompt()))
@@ -319,7 +351,8 @@ class Session:
         if self.backlog and not self.closed:
             self._task = asyncio.create_task(self._run(self.backlog.pop(0)))
 
-    def _translate(self, message: Any, started: float) -> None:
+    def _translate(self, message: Any, started: float, emit: Callable[[dict], None] | None = None) -> None:
+        emit = emit or self.emit
         kind = type(message).__name__
         if kind == "StreamEvent":
             event = message.event
@@ -328,7 +361,7 @@ class Session:
                 if self._after_tool and delta and not delta[0].isspace():
                     delta = "\n" + delta  # text resumed after a tool call: keep sentences apart
                 self._after_tool = False
-                self.emit({"type": "text", "delta": delta})
+                emit({"type": "text", "delta": delta})
         elif kind == "AssistantMessage":
             for block in message.content:
                 if type(block).__name__ == "ToolUseBlock":
@@ -338,12 +371,12 @@ class Session:
                     label = status_label(block.name, block.input or {})
                     tool_id = getattr(block, "id", "")
                     # Shown on screen (not spoken): every step the agent takes.
-                    self.emit({"type": "activity", "id": tool_id, "tool": block.name, "label": label})
+                    emit({"type": "activity", "id": tool_id, "tool": block.name, "label": label})
                     if block.name.endswith(("__send_task", "__browser_run")):
                         self._tasks[tool_id] = {"tool": block.name, "to": (block.input or {}).get("to", ""),
                                                 "summary": spoken_summary((block.input or {}).get("instructions", ""))}
                     if not self._last_status:  # one spoken filler per turn is enough
-                        self.emit({"type": "status", "text": label, "tool": block.name})
+                        emit({"type": "status", "text": label, "tool": block.name})
                         self._last_status = label
         elif kind == "UserMessage":
             for block in getattr(message, "content", None) or []:
@@ -351,10 +384,10 @@ class Session:
                     continue
                 tool_id = getattr(block, "tool_use_id", "")
                 failed = bool(getattr(block, "is_error", False))
-                self.emit({"type": "activity_done", "id": tool_id, "error": failed})
+                emit({"type": "activity_done", "id": tool_id, "error": failed})
                 task = self._tasks.pop(tool_id, None)
                 if task:  # background work handed to the fleet
-                    self.emit({"type": "task", "id": tool_id, **task, "status": "failed" if failed else "sent",
+                    emit({"type": "task", "id": tool_id, **task, "status": "failed" if failed else "sent",
                                "result": result_text(getattr(block, "content", ""))[:200]})
         elif kind == "ResultMessage":
             self.emit({"type": "done", "cost_usd": getattr(message, "total_cost_usd", None),
