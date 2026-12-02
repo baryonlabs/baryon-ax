@@ -323,6 +323,36 @@ void main() {
     },
   );
 
+  testWidgets('assistant reasoning tags are never rendered or restored', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({
+      'history': jsonEncode([
+        {
+          'me': false,
+          'text': '<think>internal reasoning</think>저장된 답변',
+          'at': '2026-01-01T00:00:00.000',
+        },
+        {
+          'me': false,
+          'text': '<think>reasoning without a closing tag',
+          'at': '2026-01-01T00:00:01.000',
+        },
+      ]),
+    });
+    final restored = await History.load();
+    expect(restored, hasLength(1));
+    expect(restored.single.text, '저장된 답변');
+
+    await open(tester);
+    await emit(tester, {
+      'type': 'said',
+      'text': '<think>live internal reasoning</think>보여 줄 답변',
+    });
+    expect(find.text('보여 줄 답변'), findsOneWidget);
+    expect(find.textContaining('live internal reasoning'), findsNothing);
+  });
+
   testWidgets('a confirmation can be answered by tapping', (tester) async {
     await open(tester);
     await emit(tester, {'type': 'state', 'state': 'connected'});
