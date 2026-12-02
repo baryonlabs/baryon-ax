@@ -214,6 +214,36 @@ The setup was sonnet with dureclaw and baryon-todo, on an Apple M-series worksta
 - First spoken audio: 2.3–2.4 s after you stop speaking. This is a short filler ("깃허브를 확인하고 있어요"); the answer follows a few seconds later.
 - Cost: about $0.02–0.05 per turn. The session uses `setting_sources=[]`, which skips user hooks, plugins and CLAUDE.md. Loading them cost about $0.10 per turn and five seconds at startup.
 
+## Performance SLO and regression check
+
+The latency clock starts when the server accepts the final utterance (EOU) in
+`POST /v1/sessions/{id}/turn`.  It stops at the first speakable session event:
+`text`, `status`, `confirm`, or `error`; screen-only activity and `done` do not
+count.  The first such event carries `first_response_ms`, so a gateway can
+record the value without retaining utterance text.
+
+| Signal | SLO | Allowed regression | How to measure |
+| --- | --- | --- | --- |
+| EOU to first speakable event | <= 350 ms for a silent/slow model | no value above 600 ms in the deterministic regression | `tests/test_secretary.py::test_first_response_slo_acknowledges_a_slow_model_without_delaying_fast_turns` |
+| Fast turn extra speech | none | no synthetic status before an immediate text response | same regression |
+| Approval boundary | fixed operation allowlist; approval receipt binds exact arguments | zero broadened operations or argument leakage | `tests/test_execution_broker.py` |
+| Session churn | newest utterance interrupts the old turn | no queued stale answer | `tests/test_secretary.py::test_newest_request_wins_while_busy` |
+
+The server waits 350 ms before emitting the short status `확인할게요.`.  It is
+cancelled if a model text, tool status, confirmation, or error arrives first,
+so quick answers do not gain filler speech.  This is intentionally a local,
+deterministic guard: it does not change model selection, external connections,
+deployment, or tool authorization.
+
+The local baseline/re-measurement probe used an SDK-shaped fake with a 550 ms
+receive delay then a text delta: before the guard, the first event was text at
+551.2 ms; after the guard it was the 351.2 ms status.  The committed regression
+uses three 200 ms receive delays and permits 250–600 ms to accommodate loaded
+CI runners.  This
+does not establish live STT, network, model, or TTS latency; production should
+aggregate the non-content `first_response_ms` field by model and connection
+state before tightening the SLO.
+
 ## Privacy and audit
 
 - The API audits `assistant.session_started`, `assistant.turn` (character count and how the turn was used) and `assistant.confirmation` (tool name and yes or no).

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 
 import pytest
 from fastapi.testclient import TestClient
@@ -283,7 +284,8 @@ def test_http_requires_key_and_runs_a_turn(api) -> None:
                 events.append(json.loads(line[6:]))
                 if events[-1]["type"] == "done":
                     break
-    assert events[0] == {"type": "text", "delta": "echo 안녕"}
+    assert events[0]["type"] == "text" and events[0]["delta"] == "echo 안녕"
+    assert isinstance(events[0]["first_response_ms"], int)
     assert api.delete(f"/v1/sessions/{session_id}", headers=AUTH).json() == {"ok": True}
     assert api.post(f"/v1/sessions/{session_id}/turn", headers=AUTH, json={"text": "x"}).status_code == 404
 
@@ -355,6 +357,33 @@ def test_one_spoken_filler_per_turn() -> None:
         events = await drain(session)
         assert [e["type"] for e in events].count("status") == 1
         assert [e["label"] for e in events if e["type"] == "activity"] == ["깃허브를 확인하고 있어요.", "메일을 확인하고 있어요."]
+    asyncio.run(run())
+
+
+def test_first_response_slo_acknowledges_a_slow_model_without_delaying_fast_turns() -> None:
+    async def run() -> None:
+        # Three fake receive delays reproduce a model that emits no text/tool
+        # event for 600 ms.  Before the guard this first event was the text at
+        # roughly 600 ms; the acknowledgement makes it bounded and measurable.
+        FakeClient.scripts = {"느린 응답": ["slow", "slow", "slow", StreamEvent("답변"), ResultMessage()]}
+        session = new_session()
+        await session.start()
+        started = time.perf_counter()
+        await session.turn("느린 응답")
+        first = await asyncio.wait_for(session.events.get(), 1)
+        elapsed_ms = (time.perf_counter() - started) * 1000
+        assert first["type"] == "status"
+        assert first["tool"] == "system"
+        assert 250 <= first["first_response_ms"] <= 600
+        assert elapsed_ms < 600
+        events = [first, *await drain(session)]
+        assert any(event.get("type") == "text" and event.get("delta") == "답변" for event in events)
+
+        FakeClient.scripts = {"빠른 응답": [StreamEvent("바로 답변"), ResultMessage()]}
+        await session.turn("빠른 응답")
+        events = await drain(session)
+        assert [event["type"] for event in events].count("status") == 0
+        assert next(event for event in events if event["type"] == "text")["first_response_ms"] < 100
     asyncio.run(run())
 
 
