@@ -14,7 +14,7 @@ from baryon_slack_bot import BaryonClient, Config  # noqa: E402
 from conversation_archive import ArchiveConfig, ConversationArchive  # noqa: E402
 from slack_text import HUMAN, OTHER_BOT, SELF_BOT, UserDirectory  # noqa: E402
 from thread_snapshot import (  # noqa: E402
-    EDITED, READY, TIMEOUT, HoldConfig, SnapshotStore, ThreadSnapshot, TruncationHold, fetch_replies,
+    EDITED, READY, TIMEOUT, HoldConfig, SnapshotStore, ThreadSnapshot, TruncationHold, fetch_replies, understanding_payload,
 )
 
 ME, MY_BOT = "UTESTME0001", "BTESTME0001"
@@ -100,6 +100,7 @@ def test_an_edit_replaces_the_message_at_its_original_ts_and_keeps_its_author() 
         "message": {"ts": PARENT, "user": "UTESTKIM001", "text": "워크숍 장소는 5층으로 하죠", "edited": {"ts": "1795920000.000000"}},
         "previous_message": {"ts": PARENT, "user": "UTESTKIM001", "text": "워크숍 장소는 3층으로 하죠"}})
     assert changed is not None and changed.ts == PARENT and changed.edited
+    assert understanding_payload(snapshot)["messages"][0]["edited_ts"] == "1795920000.000000"
     assert snapshot.get(PARENT).text_plain == "워크숍 장소는 5층으로 하죠"
     assert snapshot.get(PARENT).author.kind == HUMAN and snapshot.get(PARENT).author.name == "kim"
     assert [m.ts for m in snapshot.messages][0] == PARENT  # still first: the edit time does not move it

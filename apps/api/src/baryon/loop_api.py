@@ -75,6 +75,7 @@ class ThreadBody(BaseModel):
     messages: list[dict[str, Any]] = Field(default_factory=list, max_length=2000)
     interactions: list[dict[str, Any]] = Field(default_factory=list, max_length=200)
     use_model: bool = True                           # false: the deterministic rules only
+    as_of_ts: str | None = Field(None, pattern=f"^{thread_understanding.THREAD_TIMESTAMP_PATTERN}$")
 
 
 class MergeBody(BaseModel):
@@ -185,7 +186,15 @@ def build_router(deps: LoopDeps, store: LoopStore | None = None) -> APIRouter:
                                 x_roles: str | None = Header(None)) -> dict:
         principal = who(x_user_id, x_organization_id, x_roles)
         complete = deps.complete if body.use_model and deps.model_ready() else None
-        result = await thread_understanding.understand(body.model_dump(), complete)
+        payload = body.model_dump()
+        replay = None
+        if body.as_of_ts is not None:
+            payload, replay = thread_understanding.replay_snapshot(payload, body.as_of_ts)
+            if not payload["messages"]:
+                complete = None
+        result = await thread_understanding.understand(payload, complete)
+        if replay is not None:
+            result["replay"] = replay
         deps.audit.emit("loop.thread_understood", principal, str(uuid.uuid4()), method=result["method"],
                         messages=len(body.messages), decisions=len(result["decisions"]), dropped=result["dropped"])
         return result
@@ -197,6 +206,10 @@ def build_router(deps: LoopDeps, store: LoopStore | None = None) -> APIRouter:
         if "admin" not in principal.roles and not principal.roles & AGENT_ROLES:
             raise HTTPException(403, "Administrator or agent role required")
         complete = deps.complete if body.use_model and deps.model_ready() else None
+        if (body.thread is not None and body.thread.as_of_ts is not None) or (
+            body.understanding is not None and "replay" in body.understanding
+        ):
+            raise HTTPException(422, "Historical thread replays cannot be merged")
         if body.understanding is not None:
             result = body.understanding
         elif body.thread is not None:
