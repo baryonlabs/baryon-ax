@@ -385,6 +385,7 @@ class Message:
     subtype: str = ""
     from_me: bool = False    # posted by the bot itself
     tokens: list[Token] = field(default_factory=list, repr=False)
+    edited_ts: str | None = None
 
     @property
     def mentions_me(self) -> bool:
@@ -474,6 +475,8 @@ class Message:
                  for f in inner.get("files") or [] if isinstance(f, dict)]
         reactions = [Reaction(r.get("name", ""), int(r.get("count") or len(r.get("users") or [])), tuple(r.get("users") or []))
                      for r in inner.get("reactions") or [] if isinstance(r, dict)]
+        edited = inner.get("edited")
+        edited_ts = edited.get("ts") if isinstance(edited, dict) else None
         return cls(
             ts=inner.get("ts") or event.get("ts") or "",
             thread_ts=inner.get("thread_ts") or event.get("thread_ts") or "",
@@ -484,7 +487,8 @@ class Message:
             links=links,
             files=files,
             reactions=reactions,
-            edited=subtype == "message_changed" or bool(inner.get("edited")),
+            edited=subtype == "message_changed" or bool(edited),
+            edited_ts=edited_ts if isinstance(edited_ts, str) else None,
             deleted=deleted,
             subtype=subtype,
             from_me=kind == SELF_BOT,

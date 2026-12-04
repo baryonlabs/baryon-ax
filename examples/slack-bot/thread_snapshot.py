@@ -385,7 +385,8 @@ def message_payload(message: Message, incomplete: bool | None = None) -> dict:
         "mentions": mentions, "mentions_me": message.mentions_me, "addressed_to_me": message.addressed_to_me,
         "addressees": [m.id for m in message.addressees if m.kind in ("user", "usergroup") and not m.is_me],
         "reactions": [{"name": r.name, "users": list(r.users), "count": r.count} for r in message.reactions],
-        "edited": message.edited, "deleted": message.deleted, "incomplete": bool(incomplete),
+        "edited": message.edited, "edited_ts": message.edited_ts,
+        "deleted": message.deleted, "incomplete": bool(incomplete),
     }
 
 
