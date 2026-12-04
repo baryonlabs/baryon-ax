@@ -19,6 +19,7 @@ from baryon.thread_understanding import (
     anchor,
     parse_thread,
     question_bundle,
+    replay_snapshot,
     understand,
     understand_rules_payload,
 )
@@ -207,3 +208,40 @@ def test_a_decision_the_thread_explains_is_not_a_gap() -> None:
     verdict = asyncio.run(loop.judge_gap(action, [], [], None))
     assert verdict["explained"] and verdict["by"] == "스레드"
     assert not asyncio.run(loop.judge_gap({"text": "견적 유효기간은 30일로 하죠", "context": ""}, [], [], None))["explained"]
+
+
+def test_replay_projects_known_revisions_without_snapshot_signals() -> None:
+    payload = thread(
+        msg("1.0", "kim", "Initial", reactions=[{"name": "+1"}]),
+        msg("1.1", "kim", "Edited", edited=True, edited_ts="2.000000001"),
+        msg("1.2", "kim", "Unknown edit time", edited=True),
+        msg("1.3", "kim", "Later edit", edited=True, edited_ts="2.000000002"),
+        msg("1.4", "kim", "Deleted", deleted=True),
+        msg("2.000000002", "kim", "Later message"),
+    )
+    payload["interactions"] = [{"ts": "1.8", "message_ts": "1.0"}]
+    projected, replay = replay_snapshot(payload, "2.000000001")
+    assert [item["text"] for item in projected["messages"]] == ["Initial", "Edited"]
+    assert all(not item["reactions"] for item in projected["messages"])
+    assert projected["interactions"] == []
+    assert payload["messages"][0]["reactions"] and payload["interactions"]
+    assert replay["excluded"] == {"outside_window": 1, "unknown_revision": 1, "later_revision": 1, "deleted": 1}
+
+
+def test_replay_api_cannot_promote_historical_reading() -> None:
+    client = TestClient(app)
+    headers = {"X-User-Id": "agent", "X-Organization-Id": "org-replay", "X-Roles": "agent"}
+    payload = {
+        **thread(msg("1.0", "kim", "운송비는 빼고 견적 내자"), msg("2.0", "kim", "FUTURE_MARKER")),
+        "as_of_ts": "1.0", "use_model": False,
+    }
+    response = client.post("/v1/loop/threads/understand", headers=headers, json=payload)
+    assert response.status_code == 200, response.text
+    reading = response.json()
+    assert reading["replay"]["messages_used"] == 1
+    assert reading["decisions"][0]["evidence_ts"] == ["1.0"]
+    assert "FUTURE_MARKER" not in response.text
+    for body in ({"thread": payload}, {"understanding": reading}):
+        assert client.post("/v1/loop/threads/merge", headers=headers, json=body).status_code == 422
+    invalid = client.post("/v1/loop/threads/understand", headers=headers, json={**payload, "as_of_ts": "NaN"})
+    assert invalid.status_code == 422
