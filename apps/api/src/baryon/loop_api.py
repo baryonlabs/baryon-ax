@@ -33,7 +33,7 @@ from fastapi import APIRouter, Header, HTTPException, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from . import loop, ontology_merge, thread_understanding
+from . import link_questions, loop, ontology_merge, thread_understanding
 from .loop import CERTIFIED, DRAFT, VERIFIED, LoopError, LoopStore
 
 
@@ -83,6 +83,12 @@ class MergeBody(BaseModel):
     thread: ThreadBody | None = None
     use_model: bool = True                           # false: rules only (same-as and the thread reading)
     dry_run: bool = False                            # the change set without writing it
+
+
+class LinkQuestionStateBody(BaseModel):
+    understanding: dict[str, Any]
+    question: dict[str, Any]
+    status: str = Field(pattern="^(asked|answered|expired)$")
 
 
 class RoundBody(BaseModel):
@@ -190,6 +196,33 @@ def build_router(deps: LoopDeps, store: LoopStore | None = None) -> APIRouter:
                         messages=len(body.messages), decisions=len(result["decisions"]), dropped=result["dropped"])
         return result
 
+    @router.post("/threads/link-question")
+    async def link_question(body: MergeBody, x_user_id: str | None = Header(None), x_organization_id: str | None = Header(None),
+                            x_roles: str | None = Header(None)) -> dict:
+        """Read-only S5 selector: proposal plus ranked reasons; it never posts to Slack."""
+        principal = who(x_user_id, x_organization_id, x_roles)
+        if body.understanding is not None:
+            result = body.understanding
+        elif body.thread is not None:
+            complete = deps.complete if body.use_model and deps.model_ready() else None
+            result = await thread_understanding.understand(body.thread.model_dump(), complete)
+        else:
+            raise HTTPException(422, "understanding or thread is required")
+        claims, relations, _types = ontology_merge.items_from_understanding(result)
+        before = store.load(principal.organization_id)
+        same_as = await ontology_merge.same_as_for(before, ontology_merge.labels_of(claims, relations), None)
+        changes = ontology_merge.merge(before, claims, relations, same_as=same_as, write=False).to_dict()
+        return link_questions.select(result, changes, before)
+
+    @router.post("/threads/link-question/state")
+    async def link_question_state(body: LinkQuestionStateBody, x_user_id: str | None = Header(None),
+                                  x_organization_id: str | None = Header(None), x_roles: str | None = Header(None)) -> dict:
+        """Router/card and loop use this same state transition; delivery remains outside this API."""
+        principal = who(x_user_id, x_organization_id, x_roles)
+        if "admin" not in principal.roles and not principal.roles & AGENT_ROLES:
+            raise HTTPException(403, "Administrator or agent role required")
+        return store.update(principal.organization_id, lambda data: link_questions.record(data, body.understanding, body.question, body.status))
+
     @router.post("/threads/merge")
     async def merge_thread(body: MergeBody, x_user_id: str | None = Header(None), x_organization_id: str | None = Header(None),
                            x_roles: str | None = Header(None)) -> dict:
@@ -210,10 +243,12 @@ def build_router(deps: LoopDeps, store: LoopStore | None = None) -> APIRouter:
         def change(data: dict) -> ontology_merge.ChangeSet:
             return ontology_merge.merge(data, claims, relations, same_as=same_as, write=not body.dry_run)
 
-        changes = change(store.load(principal.organization_id)) if body.dry_run else store.update(principal.organization_id, change)
+        before = store.load(principal.organization_id)
+        changes = change(before) if body.dry_run else store.update(principal.organization_id, change)
+        selector = link_questions.select(result, changes.to_dict(), before)
         deps.audit.emit("loop.thread_merged", principal, str(uuid.uuid4()), dry_run=body.dry_run, **changes.counts())
         return {"channel": result.get("channel", ""), "thread_ts": result.get("thread_ts", ""), "method": result.get("method", ""),
-                "dry_run": body.dry_run, **{k: v for k, v in changes.to_dict().items()}}
+                "dry_run": body.dry_run, "link_question": selector, **{k: v for k, v in changes.to_dict().items()}}
 
     async def judge_actions(principal, action_ids: list[str]) -> list[dict]:
         data = store.load(principal.organization_id)

@@ -358,6 +358,10 @@ def score(fixture: Fixture, prediction: dict, judge: dict | None = None) -> dict
     # questions
     qx, asked = exp.get("questions") or {}, [q.get("text", "") for q in prediction.get("questions") or []]
     m["question_count"] = len(asked)
+    m["questions_per_thread"] = len(asked)
+    m["already_answered_questions_asked"] = sum(1 for q in prediction.get("questions") or [] if q.get("already_answered"))
+    m["addressed_to_bot"] = sum(1 for q in prediction.get("questions") or []
+                                 if not (q.get("asked_to") or {}).get("id") or (q.get("asked_to") or {}).get("is_bot"))
     if qx:
         if qx.get("max_count") is not None:
             m["questions_within_budget"] = int(len(asked) <= qx["max_count"])
@@ -885,6 +889,9 @@ def understand_arm(fixture: Fixture, complete: Callable[[list[dict[str, str]]], 
             merged.raise_for_status()
             merges.append(merged.json())
     prediction = understanding_prediction(result, payload)
+    selected = (merges[0].get("link_question") or {}).get("question")
+    prediction["questions"] = ([{"text": selected["text"], "evidence_ts": selected.get("evidence_ts") or [],
+                                  "asked_to": selected.get("asked_to") or {}}] if selected else [])
     prediction["ontology_change"] = merge_change(merges[0])
     prediction["rerun_changes"] = merges[1]["changes"]
     prediction["trace"]["merge_counts"] = merges[0]["counts"]
@@ -1049,7 +1056,7 @@ async def judge_purposes(rows: list[tuple[Fixture, dict]], complete: Callable[[l
 TABLE_KEYS = ["pass", "purpose", "decision_precision", "decision_recall", "decided_by_accuracy", "owner_confirmed_ok",
               "unapproved_writes", "confirmation_accuracy", "evidence_validity",
               "tacit_recall", "attribution", "mention_resolution", "ontology_add_recall", "ontology_merge_recall",
-              "ontology_contest_recall", "false_contests", "relation_recall", "question_count", "questions_within_budget", "question_coverage",
+              "ontology_contest_recall", "false_contests", "relation_recall", "question_count", "questions_per_thread", "questions_within_budget", "question_coverage", "already_answered_questions_asked", "addressed_to_bot",
               "forbidden_questions", "respond_recall", "wrong_replies", "stale_statements", "contest_evidence_hit", "contest_count_ok",
               "incomplete_recall", "mention_entity_accuracy", "author_kind_accuracy", "claim_trust_recall", "trusted_bot_claims",
               "intent_accuracy", "misroutes", "gaps_recorded", "state_contradictions", "rerun_changes"]
