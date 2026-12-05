@@ -228,6 +228,17 @@ def test_replay_projects_known_revisions_without_snapshot_signals() -> None:
     assert replay["excluded"] == {"outside_window": 1, "unknown_revision": 1, "later_revision": 1, "deleted": 1}
 
 
+def test_replay_keeps_a_link_preview_but_not_an_edit_without_its_time() -> None:
+    # The Slack bot sends an unfurl-only message_changed as edited=False, edited_ts=None: it is the original text.
+    payload = thread(
+        msg("1.0", "kim", "Plan is at https://example.com/plan", edited=False, edited_ts=None),
+        msg("1.1", "kim", "Real edit without its time", edited=True, edited_ts=None),
+    )
+    projected, replay = replay_snapshot(payload, "2.0")
+    assert [item["text"] for item in projected["messages"]] == ["Plan is at https://example.com/plan"]
+    assert replay["excluded"]["unknown_revision"] == 1 and replay["messages_used"] == 1
+
+
 def test_replay_api_cannot_promote_historical_reading() -> None:
     client = TestClient(app)
     headers = {"X-User-Id": "agent", "X-Organization-Id": "org-replay", "X-Roles": "agent"}

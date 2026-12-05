@@ -107,6 +107,37 @@ def test_an_edit_replaces_the_message_at_its_original_ts_and_keeps_its_author() 
     assert "3층" not in " ".join(m.text_plain for m in snapshot.messages)
 
 
+UNFURL = [{"from_url": "https://example.com/plan", "title": "Example plan", "original_url": "https://example.com/plan"}]
+
+
+def unfurl(ts: str, text: str, user: str = "UTESTKIM001", previous: bool = True) -> dict:
+    """A link preview added by Slack: message_changed without an ``edited`` stamp and with the same text."""
+    event = {"type": "message", "subtype": "message_changed", "channel": CHANNEL, "ts": "1795920500.000000",
+             "message": {"ts": ts, "user": user, "text": text, "attachments": UNFURL}}
+    if previous:
+        event["previous_message"] = {"ts": ts, "user": user, "text": text}
+    return event
+
+
+def test_a_link_preview_is_not_a_revision_and_keeps_the_message_replayable() -> None:
+    snapshot = snapshot_of(thread(2))
+    text = "워크숍 장소는 3층으로 하죠"
+    for previous in (True, False):  # with or without previous_message, the same text is not an edit
+        changed = snapshot.apply(unfurl(PARENT, text, previous=previous))
+        assert changed is not None and not changed.edited and changed.text_plain == text
+        item = understanding_payload(snapshot)["messages"][0]
+        assert item["ts"] == PARENT and item["edited"] is False and item["edited_ts"] is None
+
+
+def test_a_link_preview_after_a_real_edit_keeps_the_edit() -> None:
+    snapshot = snapshot_of(thread(2))
+    snapshot.apply({
+        "type": "message", "subtype": "message_changed", "channel": CHANNEL, "ts": "1795920000.000000",
+        "message": {"ts": PARENT, "user": "UTESTKIM001", "text": "워크숍 장소는 5층으로 하죠", "edited": {"ts": "1795920000.000000"}}})
+    changed = snapshot.apply(unfurl(PARENT, "워크숍 장소는 5층으로 하죠"))
+    assert changed is not None and changed.edited and changed.edited_ts == "1795920000.000000"
+
+
 def test_an_edit_event_without_bot_id_does_not_turn_a_bot_post_into_a_persons() -> None:
     messages = thread(0) + [
         {"ts": "1795830010.000200", "thread_ts": PARENT, "user": "UTESTOTHBOT", "bot_id": "BTESTOTHER1",
@@ -256,6 +287,16 @@ def test_a_person_s_unfinished_message_waits_for_an_edit_and_is_handed_on_edited
     assert calls == [(PARENT, "이 기능은 baryon 가 먼저 읽어야 해요", EDITED)] and timers.started[0][2]
     timers.fire()
     assert len(calls) == 1  # the cancelled timer does not hand it on twice
+
+
+def test_a_link_preview_does_not_release_a_held_message() -> None:
+    store, hold, timers, calls = held_store()
+    store.on_event({"type": "message", "channel": CHANNEL, "ts": PARENT, "user": "UTESTKIM001", "text": "이 문서 https://example.com/plan 는 baryon 가"})
+    assert hold.held(CHANNEL, PARENT)
+    store.on_event(unfurl(PARENT, "이 문서 https://example.com/plan 는 baryon 가"))
+    assert hold.held(CHANNEL, PARENT) and calls == []
+    timers.fire()
+    assert [reason for _, _, reason in calls] == [TIMEOUT]
 
 
 def test_an_unfinished_message_nobody_edits_is_handed_on_after_the_wait_and_a_deleted_one_never() -> None:
