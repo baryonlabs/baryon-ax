@@ -101,3 +101,13 @@ uv run python -m baryon.ontology_migrate --store /data/ontology --restore /data/
 - 행동 기록은 동의와 열람·삭제 권한이 전제입니다. 기본값은 아무도 기록하지 않습니다.
 - 간극 판정은 모델의 판단이고, 논문의 합성 평가(F1 0.95)는 현장 정확도를 뜻하지 않습니다. 예상 답은 정답이 아닙니다.
 - 사람 참여자 검증(논문 표 5)은 후속 과제입니다.
+
+### Historical thread replay
+
+For read-only review, set `as_of_ts` to a decimal Slack timestamp string on
+`POST /v1/loop/threads/understand`. The cutoff is inclusive. An edited message's supplied revision
+is eligible only when its `edited_ts` is known and falls between creation and the cutoff.
+Deleted messages and current snapshot reactions and button interactions are omitted.
+A current snapshot cannot reconstruct unavailable earlier revisions. The response includes
+`replay` with the cutoff and exclusion counts, and the merge endpoint rejects marked replay
+results and historical snapshots. Live requests omit `as_of_ts`.
