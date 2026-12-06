@@ -220,6 +220,7 @@ def test_every_backend_failing_ends_with_one_error_and_one_done() -> None:
         events = await drain(session)
         kinds = [event["type"] for event in events]
         assert kinds.count("error") == 1 and kinds.count("done") == 1 and kinds[-1] == "done"
+        await asyncio.wait_for(session._task, 2)  # done is emitted just before the turn winds down
         assert not session.busy
     asyncio.run(run())
 
