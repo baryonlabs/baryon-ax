@@ -3,6 +3,8 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 
+import 'design.dart';
+
 /// 연결 상태: whether the phone reaches the gateway, and whether the "brain" answers — the gateway reaches
 /// the secretary, and which model backend (B300 → 4090 → OpenRouter) a new call would run on.
 ///
@@ -311,9 +313,9 @@ class ConnectionMonitor extends ChangeNotifier {
 // --- widgets --------------------------------------------------------------------------------------
 
 Color healthColor(BuildContext context, Health health) => switch (health) {
-  Health.ok => const Color(0xFF2E9D5B),
-  Health.connecting => const Color(0xFFE0A100),
-  Health.down => Theme.of(context).colorScheme.error,
+  Health.ok => SlimeTone.of(context).ok,
+  Health.connecting => SlimeTone.of(context).warn,
+  Health.down => SlimeTone.of(context).error,
   Health.unknown => Theme.of(context).colorScheme.outline,
 };
 
@@ -344,85 +346,227 @@ class _Dot extends StatelessWidget {
   );
 }
 
-/// "끊김 · Tailscale 확인": the state and a few words of why.
-String _barState(LinkState state) {
-  final why = state.hint ?? state.reason;
-  if (state.health == Health.connecting || state.health == Health.unknown) {
-    return why ?? healthLabel(state.health);
-  }
-  return why == null
-      ? healthLabel(state.health)
-      : '${healthLabel(state.health)} · $why';
+/// The worst of the gateway and the brain: what the pill's dot shows.
+Health overallHealth(ConnectionSnapshot s) {
+  final all = [s.gateway.health, s.brain.health];
+  if (all.contains(Health.down)) return Health.down;
+  if (all.contains(Health.connecting)) return Health.connecting;
+  if (all.contains(Health.unknown)) return Health.unknown;
+  return Health.ok;
 }
 
-/// The compact row under the call screen's top bar: 게이트웨이 ● · 브레인 ● B300 4ms. Tap for details.
-class ConnectionBar extends StatelessWidget {
-  const ConnectionBar({super.key, required this.monitor});
+/// A few words for the pill: 연결 좋음 · B300 4ms, 게이트웨이 끊김, 브레인 끊김, 확인 중.
+String connectionSummary(ConnectionSnapshot s) {
+  if (s.gateway.health == Health.down) return '게이트웨이 끊김';
+  if (s.gateway.health == Health.connecting) {
+    return s.gateway.hint ?? '연결 확인 중';
+  }
+  return switch (s.brain.health) {
+    Health.ok => [
+      '연결 좋음',
+      if (s.backend.isNotEmpty)
+        [
+          backendLabel(s.backend),
+          if (s.brain.latencyMs != null) '${s.brain.latencyMs}ms',
+        ].join(' '),
+    ].join(' · '),
+    Health.down => '브레인 끊김',
+    Health.connecting => '연결 확인 중',
+    Health.unknown => '브레인 확인 불가',
+  };
+}
+
+/// The connection in one small pill in the top bar. Tap for the details.
+class ConnectionPill extends StatelessWidget {
+  const ConnectionPill({super.key, required this.monitor});
 
   final ConnectionMonitor monitor;
 
   @override
   Widget build(BuildContext context) {
-    final small = Theme.of(context).textTheme.labelSmall;
+    final theme = Theme.of(context);
     return AnimatedBuilder(
       animation: monitor,
       builder: (context, _) {
         final s = monitor.snapshot;
-        final brainText = s.brain.health == Health.ok
-            ? [
-                backendLabel(s.backend),
-                if (s.brain.latencyMs != null) '${s.brain.latencyMs}ms',
-              ].join(' ')
-            : _barState(s.brain);
-        final gatewayText = s.gateway.health == Health.ok
-            ? healthLabel(Health.ok)
-            : _barState(s.gateway);
+        final health = overallHealth(s);
+        final summary = connectionSummary(s);
         return Semantics(
           button: true,
-          label: '연결 상태: 게이트웨이 $gatewayText, 브레인 $brainText',
+          label: '연결 상태: $summary. 자세히 보기',
+          excludeSemantics: true,
           child: InkWell(
             key: const Key('connection-bar'),
-            borderRadius: BorderRadius.circular(12),
+            borderRadius: BorderRadius.circular(24),
             onTap: () => showConnectionDetails(context, monitor),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-              child: Row(
-                children: [
-                  _Dot(s.gateway.health),
-                  const SizedBox(width: 6),
-                  Flexible(
-                    child: Text(
-                      '게이트웨이 $gatewayText',
-                      key: const Key('connection-gateway'),
-                      style: small,
-                      overflow: TextOverflow.ellipsis,
-                    ),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 48),
+              child: Center(
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: Space.m,
+                    vertical: 6,
                   ),
-                  const SizedBox(width: 14),
-                  _Dot(s.brain.health),
-                  const SizedBox(width: 6),
-                  Flexible(
-                    child: Text(
-                      '브레인 $brainText',
-                      key: const Key('connection-brain'),
-                      style: small,
-                      overflow: TextOverflow.ellipsis,
-                    ),
+                  decoration: BoxDecoration(
+                    color: theme.colorScheme.surfaceContainerHigh,
+                    borderRadius: BorderRadius.circular(20),
                   ),
-                  if (monitor.checking) ...[
-                    const SizedBox(width: 8),
-                    const SizedBox(
-                      width: 10,
-                      height: 10,
-                      child: CircularProgressIndicator(strokeWidth: 1.5),
-                    ),
-                  ],
-                ],
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      monitor.checking
+                          ? SizedBox.square(
+                              dimension: 8,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 1.5,
+                                color: healthColor(context, health),
+                              ),
+                            )
+                          : _Dot(health),
+                      const SizedBox(width: 6),
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 150),
+                        child: Text(
+                          summary,
+                          key: const Key('connection-summary'),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.labelMedium?.copyWith(
+                            color: health == Health.down
+                                ? healthColor(context, health)
+                                : theme.colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               ),
             ),
           ),
         );
       },
+    );
+  }
+}
+
+/// When the gateway or the brain is down: what is wrong, why, and a button to try again.
+/// Nothing is shown while everything works.
+class ConnectionBanner extends StatelessWidget {
+  const ConnectionBanner({super.key, required this.monitor});
+
+  final ConnectionMonitor monitor;
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: monitor,
+      builder: (context, _) {
+        final s = monitor.snapshot;
+        final (title, why) = s.gateway.health == Health.down
+            ? ('게이트웨이에 닿지 않아요', s.gateway.reason)
+            : s.brain.health == Health.down
+            ? ('브레인이 답하지 않아요', s.brain.reason)
+            : (null, null);
+        return AnimatedSize(
+          duration: Motion.reduced(context) ? Duration.zero : Motion.state,
+          curve: Motion.curve,
+          child: title == null
+              ? const SizedBox(width: double.infinity)
+              : _Banner(
+                  title: title,
+                  why: why,
+                  checking: monitor.checking,
+                  onRetry: monitor.refresh,
+                  onDetails: () => showConnectionDetails(context, monitor),
+                ),
+        );
+      },
+    );
+  }
+}
+
+class _Banner extends StatelessWidget {
+  const _Banner({
+    required this.title,
+    required this.why,
+    required this.checking,
+    required this.onRetry,
+    required this.onDetails,
+  });
+
+  final String title;
+  final String? why;
+  final bool checking;
+  final VoidCallback onRetry;
+  final VoidCallback onDetails;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final tone = SlimeTone.of(context);
+    return Semantics(
+      liveRegion: true,
+      container: true,
+      child: InkWell(
+        key: const Key('connection-banner'),
+        onTap: onDetails,
+        borderRadius: BorderRadius.circular(Corner.card),
+        child: Container(
+          margin: const EdgeInsets.fromLTRB(Space.m, 0, Space.m, Space.s),
+          padding: const EdgeInsets.fromLTRB(
+            Space.l,
+            Space.m,
+            Space.s,
+            Space.m,
+          ),
+          decoration: BoxDecoration(
+            color: Color.alphaBlend(
+              tone.error.withValues(alpha: 0.14),
+              theme.colorScheme.surfaceContainerLow,
+            ),
+            borderRadius: BorderRadius.circular(Corner.card),
+            border: Border.all(color: tone.error.withValues(alpha: 0.5)),
+          ),
+          child: Row(
+            children: [
+              Icon(Icons.wifi_off_rounded, color: tone.error),
+              const SizedBox(width: Space.m),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      key: const Key('connection-banner-title'),
+                      style: theme.textTheme.labelLarge,
+                    ),
+                    if (why != null)
+                      Text(
+                        why!,
+                        key: const Key('connection-banner-why'),
+                        style: theme.textTheme.bodySmall,
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: Space.s),
+              FilledButton(
+                key: const Key('connection-retry'),
+                onPressed: checking ? null : onRetry,
+                style: FilledButton.styleFrom(
+                  backgroundColor: tone.error,
+                  foregroundColor: Colors.white,
+                  minimumSize: const Size(48, 44),
+                  padding: const EdgeInsets.symmetric(horizontal: Space.l),
+                  textStyle: theme.textTheme.labelLarge,
+                ),
+                child: Text(checking ? '확인 중' : '다시 시도'),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

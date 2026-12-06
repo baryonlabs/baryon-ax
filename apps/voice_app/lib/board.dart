@@ -573,11 +573,18 @@ class _GoalRow extends StatelessWidget {
           children: [
             statusIcon(context, status),
             const SizedBox(width: 12),
-            SizedBox(
-              width: 40,
-              child: Text(
-                '#${goal['number']}',
-                style: TextStyle(color: scheme.outline, fontSize: 16),
+            // min width keeps short numbers aligned; large text grows it
+            // instead of wrapping "#26" onto two lines.
+            ConstrainedBox(
+              constraints: const BoxConstraints(minWidth: 40),
+              child: Padding(
+                padding: const EdgeInsets.only(right: 6),
+                child: Text(
+                  '#${goal['number']}',
+                  maxLines: 1,
+                  softWrap: false,
+                  style: TextStyle(color: scheme.outline, fontSize: 16),
+                ),
               ),
             ),
             Expanded(
