@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -9,7 +10,10 @@ import 'update.dart';
 const _channel = MethodChannel('baryon/voice');
 const _skippedKey = 'update.skippedVersionCode';
 
-bool get updatesEnabled => updateManifestUrl.isNotEmpty;
+/// APK updates are Android-only; an iOS build is installed from Xcode or TestFlight.
+bool get updatesEnabled =>
+    defaultTargetPlatform == TargetPlatform.android &&
+    updateManifestUrl.isNotEmpty;
 
 /// Checks the manifest and, if there is something to offer, asks the person.
 /// [manual] is the settings button: it also reports "up to date", errors, and skipped versions.

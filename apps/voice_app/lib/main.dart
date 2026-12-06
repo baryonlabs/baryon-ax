@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
@@ -1269,8 +1270,11 @@ class _CallScreenState extends State<CallScreen> {
                     ),
                   ),
                 ),
-                section('알림'),
-                const AlertsSettings(),
+                // The self-hosted notification service is Android-only (iOS: not yet).
+                if (defaultTargetPlatform == TargetPlatform.android) ...[
+                  section('알림'),
+                  const AlertsSettings(),
+                ],
                 section('화면'),
                 Wrap(
                   spacing: 8,
@@ -1416,27 +1420,29 @@ class _CallScreenState extends State<CallScreen> {
                   value: current.haptics,
                   onChanged: (value) => apply(current.copy(haptics: value)),
                 ),
-                ListTile(
-                  key: const Key('pin-shortcut'),
-                  contentPadding: EdgeInsets.zero,
-                  leading: const Icon(Icons.add_to_home_screen),
-                  title: const Text('홈 화면에 바로가기 추가'),
-                  subtitle: const Text('한 번 누르면 바로 슬라임에게 전화'),
-                  onTap: () async {
-                    final messenger = ScaffoldMessenger.of(this.context);
-                    Navigator.pop(context);
-                    final ok =
-                        await _channel.invokeMethod<bool>('pinShortcut') ??
-                        false;
-                    if (!ok) {
-                      messenger.showSnackBar(
-                        const SnackBar(
-                          content: Text('이 런처는 바로가기 추가를 지원하지 않아요.'),
-                        ),
-                      );
-                    }
-                  },
-                ),
+                // Home-screen shortcuts are an Android launcher feature.
+                if (defaultTargetPlatform == TargetPlatform.android)
+                  ListTile(
+                    key: const Key('pin-shortcut'),
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.add_to_home_screen),
+                    title: const Text('홈 화면에 바로가기 추가'),
+                    subtitle: const Text('한 번 누르면 바로 슬라임에게 전화'),
+                    onTap: () async {
+                      final messenger = ScaffoldMessenger.of(this.context);
+                      Navigator.pop(context);
+                      final ok =
+                          await _channel.invokeMethod<bool>('pinShortcut') ??
+                          false;
+                      if (!ok) {
+                        messenger.showSnackBar(
+                          const SnackBar(
+                            content: Text('이 런처는 바로가기 추가를 지원하지 않아요.'),
+                          ),
+                        );
+                      }
+                    },
+                  ),
                 section('대화 · 연결'),
                 ListTile(
                   key: const Key('clear-history'),
