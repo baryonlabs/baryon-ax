@@ -2,6 +2,8 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import 'format.dart';
+
 /// A card the secretary shows instead of reading it out (apps/secretary/secretary/screen.py):
 /// list, table, bar, line, stats or text. Drawn with plain Flutter, no chart package.
 class SecretaryCard extends StatelessWidget {
@@ -84,23 +86,12 @@ class SecretaryCard extends StatelessWidget {
     _ => Icons.notes,
   };
 
-  /// 1234567 -> "1,234,567"; 12.5 -> "12.5"
-  static String number(num value) {
-    final whole = value == value.roundToDouble();
-    final text = whole
-        ? value.round().abs().toString()
-        : value.abs().toStringAsFixed(1);
-    final parts = text.split('.');
-    final digits = parts[0].replaceAllMapped(
-      RegExp(r'\B(?=(\d{3})+(?!\d))'),
-      (_) => ',',
-    );
-    return '${value < 0 ? '-' : ''}$digits${parts.length > 1 ? '.${parts[1]}' : ''}';
-  }
+  /// 1234567 → "1,234,567"  ·  12.5 → "12.5"  (delegates to [KFormat.number])
+  static String number(num value) => KFormat.number(value);
 
   String _value(Map<String, dynamic> item) {
     final value = item['value'];
-    if (value is num) return '${number(value)}$unit';
+    if (value is num) return KFormat.withUnit(value, unit);
     return item['detail'] as String? ?? '';
   }
 
@@ -488,10 +479,8 @@ class AttachmentView extends StatelessWidget {
   final Map<String, dynamic> shown;
   final Widget? image;
 
-  static String duration(num seconds) {
-    final total = seconds.round();
-    return total >= 60 ? '${total ~/ 60}분 ${total % 60}초' : '$total초';
-  }
+  /// Duration label (delegates to [KFormat.duration]).
+  static String duration(num seconds) => KFormat.duration(seconds);
 
   @override
   Widget build(BuildContext context) {
