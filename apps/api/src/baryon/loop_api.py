@@ -22,6 +22,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import uuid
@@ -35,6 +36,21 @@ from pydantic import BaseModel, Field
 
 from . import link_questions, loop, ontology_merge, thread_understanding
 from .loop import CERTIFIED, DRAFT, VERIFIED, LoopError, LoopStore
+
+logger = logging.getLogger("baryon.loop_api")
+
+# A chunk whose extraction fails is read again next round; after this many failed attempts it is given up (recorded
+# in read_progress[...]["failed"] and in the round summary) so one bad chunk cannot block its document forever.
+MAX_CHUNK_ATTEMPTS = 3
+# This many failures in a round with no success means the model backend is down: the round stops reading, and the
+# failures do not count toward MAX_CHUNK_ATTEMPTS (an outage must not make the loop give chunks up).
+BACKEND_DOWN_FAILURES = 2
+
+
+def error_brief(error: BaseException) -> str:
+    """Exception type and a short one-line message, for logs and the round summary (never the prompt or chunk)."""
+    message = " ".join(str(error).split())[:160]
+    return f"{type(error).__name__}: {message}" if message else type(error).__name__
 
 
 @dataclass
@@ -341,25 +357,64 @@ def build_router(deps: LoopDeps, store: LoopStore | None = None) -> APIRouter:
                     state = {"created_at": doc.get("created_at"), "next": 0, "done": False}
                 waiting.append((doc, state))
             waiting.sort(key=lambda pair: pair[1]["next"])  # new documents first, then the ones half read
+            successes, failures = 0, []  # failures: (document id, state, chunk index, error)
+            stopped = False
             for listed, state in waiting[: body.documents]:
+                if stopped:
+                    break
                 document = deps.documents.documents.get(listed["id"])
                 if not document:
                     continue
                 chunks = [str(item.get("text") or "") for item in document.chunks] or [document.content]
                 start = int(state.get("next") or 0)
+                cursor = start
                 for index in range(start, min(start + body.chunks_per_document, len(chunks))):
                     text = chunks[index]
                     if len(text.strip()) < 40:
+                        cursor = index + 1
                         continue
                     try:
-                        extracted.append((listed, index + 1, await loop.extract_from_chunk(listed, index + 1, text, deps.complete)))
-                    except Exception:  # noqa: BLE001
+                        result = await loop.extract_from_chunk(listed, index + 1, text, deps.complete)
+                    except Exception as error:  # noqa: BLE001 - the model failed: keep the cursor here, retry next round
+                        brief = error_brief(error)
+                        logger.warning("loop round %s: extraction failed for document %s chunk %s: %s",
+                                       number, listed["id"], index + 1, brief)
                         summary["errors"] += 1
-                state["next"] = min(start + body.chunks_per_document, len(chunks))
+                        summary["last_error"] = brief
+                        failures.append((listed["id"], state, index, brief))
+                        stopped = not successes and len(failures) >= BACKEND_DOWN_FAILURES
+                        break
+                    successes += 1
+                    extracted.append((listed, index + 1, result))
+                    (state.get("attempts") or {}).pop(str(index), None)
+                    cursor = index + 1
+                state["next"] = cursor
                 state["total"] = len(chunks)
-                state["done"] = state["next"] >= len(chunks)
                 progress[listed["id"]] = state
                 summary["documents"] += 1
+            if stopped:
+                summary["stopped_early"] = "model_unavailable"
+                logger.warning("loop round %s: %s chunk extractions failed and none succeeded; model backend looks "
+                               "unavailable, reading stops until the next round", number, len(failures))
+            elif failures:
+                # The backend answered at least once (or failed only once): count the attempt; give up at the cap.
+                for document_id, state, index, brief in failures:
+                    attempts = state.setdefault("attempts", {})
+                    attempts[str(index)] = int(attempts.get(str(index)) or 0) + 1
+                    if attempts[str(index)] >= MAX_CHUNK_ATTEMPTS:
+                        attempts.pop(str(index))
+                        state.setdefault("failed", []).append({"chunk": index + 1, "error": brief, "round": number})
+                        state["next"] = max(int(state.get("next") or 0), index + 1)
+                        summary.setdefault("chunks_failed", []).append({"document_id": document_id, "chunk": index + 1,
+                                                                        "error": brief})
+                        logger.warning("loop round %s: gave up document %s chunk %s after %s attempts",
+                                       number, document_id, index + 1, MAX_CHUNK_ATTEMPTS)
+            for listed, state in waiting[: body.documents]:
+                if listed["id"] not in progress or progress[listed["id"]] is not state or "total" not in state:
+                    continue
+                if not state.get("attempts"):
+                    state.pop("attempts", None)
+                state["done"] = state["next"] >= state["total"]
                 if state["done"]:
                     data["seen_documents"][listed["id"]] = listed.get("created_at")
             summary["documents_waiting"] = sum(1 for _, state in waiting if not state.get("done"))
