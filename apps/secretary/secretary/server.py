@@ -32,6 +32,8 @@ Environment:
     SECRETARY_LOG_TEXT     1 to also log what was said (off by default; logs.py)
     SECRETARY_B300_URL/_MODEL, SECRETARY_4090_URL/_MODEL, SECRETARY_USE_OPENROUTER=1 + OPENROUTER_API_KEY
                            model backends for the conversation, tried in that order (backends.py)
+    SECRETARY_BRAIN        "tiers" for the opt-in text-only conversation over the model tiers (tier_brain.py);
+                           unset keeps the Claude Agent SDK conversation with tools and MCP
 """
 
 from __future__ import annotations
@@ -86,6 +88,15 @@ def default_client_factory(options: Any) -> Any:
 
 client_factory: Callable[[Any], Any] = default_client_factory
 session_kwargs: dict[str, Any] = {}
+
+# SECRETARY_BRAIN=tiers: opt-in text-only conversation over ChatGPT -> B300 -> 4090 -> OpenRouter
+# (tier_brain.py, llm_tiers.py). No tools, MCP or goal agents in that mode; unset keeps the Claude Agent SDK.
+BRAIN_MODE = "tiers" if os.getenv("SECRETARY_BRAIN", "").strip().lower() == "tiers" else "claude"
+if BRAIN_MODE == "tiers":
+    from .tier_brain import tier_client_factory, tier_options
+
+    client_factory = tier_client_factory()
+    session_kwargs = {"options_factory": tier_options}
 goal_manager: GoalManager | None = None
 profile: Profile | None = None
 notifier: Notifier | None = None
@@ -236,7 +247,8 @@ class TurnBody(BaseModel):
 @app.get("/health")
 async def health() -> dict:
     active = goal_manager.list(active_only=True) if goal_manager else []
-    return {"ok": True, "sessions": len(sessions), "model": MODEL, "mcp": MCP_NAMES, "configured": bool(API_KEY),
+    return {"ok": True, "sessions": len(sessions), "model": MODEL, "brain": BRAIN_MODE, "mcp": MCP_NAMES,
+            "configured": bool(API_KEY),
             "goals_running": len(active)}
 
 
@@ -380,7 +392,8 @@ async def start(body: StartBody, request: Request, authorization: str | None = H
     if brain.get("effort"):
         extra.update(effort=brain["effort"], fallback=brain["fallback"])
     # B300 -> 4090 -> OpenRouter when configured (backends.py); read per session so tests can set the env.
-    extra.setdefault("backends", backends_from_env())
+    if BRAIN_MODE == "claude":  # the tiers mode has its own order (llm_tiers.py) and no Claude CLI
+        extra.setdefault("backends", backends_from_env())
     session = Session(client_factory, owner=body.owner, cwd=CWD, model=brain["model"], mcp_names=mcp_names,
                       caller=caller, **extra, **session_kwargs)
     try:

@@ -227,15 +227,30 @@ on an error, an empty answer or a timeout:
 
 | Tier | Where | Environment | Default timeout |
 | --- | --- | --- | --- |
-| ⓪ chatgpt | ChatGPT account on the Mac mini, via `apps/secretary/bridge/chatgpt_bridge.py` | `SECRETARY_CHATGPT_URL`, `_MODEL`, `_KEY`, `_TIMEOUT` | 15 s |
+| ⓪ chatgpt | ChatGPT account on the Mac mini, via `apps/secretary/bridge/chatgpt_bridge.py` | `SECRETARY_CHATGPT_URL`, `_MODEL`, `_KEY`, `_TIMEOUT` | 8 s |
 | ① b300 | vLLM on the B300 | `SECRETARY_B300_URL`, `_MODEL`, `_KEY`, `_TIMEOUT` | 20 s |
 | ② 4090 | Ollama on the 4090 box | `SECRETARY_4090_URL`, `_MODEL`, `_KEY`, `_TIMEOUT` | 20 s |
 | ③ openrouter | last resort, paid | `SECRETARY_USE_OPENROUTER=1`, `OPENROUTER_API_KEY`, `SECRETARY_OPENROUTER_MODEL`, `_TIMEOUT` | 30 s |
 
 A tier is used only when it is configured. A tier that failed is skipped for
 `SECRETARY_TIER_COOLDOWN` seconds (default 60), so a dead box does not add its timeout to every
-spoken turn. The module answers text only; the default conversation still runs on the Claude Agent
-SDK, and how the tiers are wired into a conversation is a separate decision.
+spoken turn.
+
+`SECRETARY_BRAIN=tiers` makes the conversation use these tiers (`secretary/tier_brain.py`). This is
+opt-in and text only: there are no tools, MCP, goal agents, confirmations or screen cards, and the
+persona tells the model to say so when someone asks for one. Each request carries the last
+`SECRETARY_TIER_HISTORY` turns (default 8). When no tier answers, the app gets a spoken error
+instead of silence. Without the variable, the conversation is the Claude Agent SDK session as before.
+That session has its own B300 → 4090 → OpenRouter fallback through Anthropic-compatible endpoints
+(`secretary/backends.py`), with tools. The ChatGPT account cannot be one of those backends, because the
+bridge is text only, so it is tier 0 only in this mode.
+`/health` reports `brain: claude|tiers`.
+
+Measured through the bridge on the Mac mini (Codex 0.139.0, a one-sentence Korean answer, 5 runs
+each): reasoning effort `low` took 2.3-3.1 s (median 2.9 s) and `medium` took 2.0-4.1 s (median
+3.1 s). The first cold run took 5.1 s. A rejected model or an expired login fails in 1.5-3.6 s and
+falls through. The bridge does not stream, so this is also the time to the first spoken word, and
+the session's "확인할게요" acknowledgement covers the wait.
 
 The bridge runs on the machine where `codex login` was done with the ChatGPT account. Each request
 runs one `codex exec` in an empty temporary directory: read-only sandbox, no user config, the prompt
@@ -244,7 +259,9 @@ the model can only answer in text. It binds only `BRIDGE_HOST` (the tailnet addr
 refused), needs `Authorization: Bearer $BRIDGE_API_KEY` on everything except `/health`, never reads
 Codex's credential files, and does not log text unless `BRIDGE_LOG_TEXT=1`. Busy (more than
 `BRIDGE_MAX_PARALLEL` runs) returns 429 and an expired login returns 502, so the secretary falls
-through to the next tier. Setup: `bridge/run_chatgpt_bridge.sh` and
+through to the next tier. Set `BRIDGE_MODEL` to a model the account may use with Codex. A model
+outside the account's access fails with `model_not_in_accessible_catalog` (502 from the bridge),
+even when `codex debug models` lists it. Setup: `bridge/run_chatgpt_bridge.sh` and
 `bridge/ai.baryon.chatgpt-bridge.plist.example`. Only Python's standard library is needed.
 
 Limits and terms: calls through the bridge count against the ChatGPT plan's Codex usage limits

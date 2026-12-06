@@ -38,9 +38,10 @@ logger = logging.getLogger("secretary")
 OPENROUTER_URL = "https://openrouter.ai/api/v1"
 TRUE = {"1", "true", "yes", "on"}
 
-# Seconds per tier. ChatGPT runs one `codex exec` per call (process start + login check + model),
-# so it gets a bounded budget before the call falls through; see docs/voice-secretary.md.
-DEFAULT_TIMEOUTS = {"chatgpt": 15.0, "b300": 20.0, "4090": 20.0, "openrouter": 30.0}
+# Seconds per tier. ChatGPT runs one `codex exec` per call (process start + login check + model):
+# measured 2.3-4.1 s (median 2.9 s) for a short Korean answer, 5.1 s on a cold first run, so 8 s
+# covers it with margin before the call falls through; see docs/voice-secretary.md.
+DEFAULT_TIMEOUTS = {"chatgpt": 8.0, "b300": 20.0, "4090": 20.0, "openrouter": 30.0}
 
 
 @dataclass(frozen=True)
