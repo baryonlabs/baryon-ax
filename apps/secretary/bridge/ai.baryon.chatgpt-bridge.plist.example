@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  ChatGPT-account bridge for the voice secretary (apps/secretary/bridge/chatgpt_bridge.py).
+  Copy to ~/Library/LaunchAgents/ai.baryon.chatgpt-bridge.plist on the machine where `codex login`
+  (ChatGPT account) was done, replace CHECKOUT with the repository path, then:
+    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/ai.baryon.chatgpt-bridge.plist
+  Secrets live in ~/.config/baryon/chatgpt-bridge.env (see run_chatgpt_bridge.sh), never in this file.
+  It runs as the logged-in user (a LaunchAgent), so codex finds its own login under ~/.codex.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>ai.baryon.chatgpt-bridge</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>CHECKOUT/apps/secretary/bridge/run_chatgpt_bridge.sh</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+  <key>StandardOutPath</key>
+  <string>/tmp/ai.baryon.chatgpt-bridge.log</string>
+  <key>StandardErrorPath</key>
+  <string>/tmp/ai.baryon.chatgpt-bridge.log</string>
+</dict>
+</plist>
