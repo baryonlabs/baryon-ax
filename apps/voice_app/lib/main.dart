@@ -12,7 +12,9 @@ import 'alerts_settings.dart';
 import 'board.dart';
 import 'cards.dart';
 import 'connection_status.dart';
+import 'design.dart';
 import 'face.dart';
+import 'help_page.dart';
 import 'mic_activity.dart';
 import 'secretary_page.dart';
 import 'stt_models.dart';
@@ -33,31 +35,6 @@ const _events = EventChannel('baryon/voice/events');
 // ---------------------------------------------------------------------------------------------
 // Settings
 
-/// A colour theme. Every colour on screen comes from the theme's ColorScheme, so light themes
-/// never show dark leftovers.
-class Palette {
-  const Palette(
-    this.id,
-    this.name,
-    this.seed, {
-    this.brightness = Brightness.dark,
-    this.background,
-  });
-  final String id;
-  final String name;
-  final Color seed;
-  final Brightness brightness;
-  final Color? background;
-}
-
-const palettes = <Palette>[
-  Palette('night', '밤하늘', Color(0xFF7FB0FF), background: Color(0xFF0B1020)),
-  Palette('forest', '숲', Color(0xFF6FD9A4), background: Color(0xFF0C1712)),
-  Palette('ember', '노을', Color(0xFFFFA45C), background: Color(0xFF1A1210)),
-  Palette('contrast', '고대비', Color(0xFFFFE14D), background: Color(0xFF000000)),
-  Palette('light', '밝게', Color(0xFF2F6FE4), brightness: Brightness.light),
-];
-
 /// Everything the owner can change. Saved on the phone.
 class ViewPrefs {
   const ViewPrefs({
@@ -73,6 +50,7 @@ class ViewPrefs {
     this.showSteps = true,
     this.autoCall = false,
     this.showFace = true,
+    this.callDock = 'dock',
   });
 
   final double scale;
@@ -87,12 +65,14 @@ class ViewPrefs {
   final bool haptics;
   final bool showSteps;
   final bool autoCall;
-  final bool showFace; // the floating face (face.dart)
+  final bool showFace; // 슬라임 on screen (face.dart)
 
-  Palette get palette => palettes.firstWhere(
-    (p) => p.id == paletteId,
-    orElse: () => palettes.first,
-  );
+  /// Where the call button is: 'dock' (bottom bar, the default) or 'free' (floats, drag anywhere).
+  final String callDock;
+  bool get freeCallButton => callDock == 'free';
+
+  Palette paletteFor(Brightness platform) =>
+      resolvePalette(paletteId, platform);
 
   ViewPrefs copy({
     double? scale,
@@ -107,6 +87,7 @@ class ViewPrefs {
     bool? showSteps,
     bool? autoCall,
     bool? showFace,
+    String? callDock,
   }) => ViewPrefs(
     scale: scale ?? this.scale,
     paletteId: paletteId ?? this.paletteId,
@@ -120,6 +101,7 @@ class ViewPrefs {
     showSteps: showSteps ?? this.showSteps,
     autoCall: autoCall ?? this.autoCall,
     showFace: showFace ?? this.showFace,
+    callDock: callDock ?? this.callDock,
   );
 
   static Future<ViewPrefs> load() async {
@@ -138,6 +120,7 @@ class ViewPrefs {
         showSteps: p.getBool('showSteps') ?? true,
         autoCall: p.getBool('autoCall') ?? false,
         showFace: p.getBool('showFace') ?? true,
+        callDock: p.getString('callDock') ?? 'dock',
       );
     } catch (_) {
       return const ViewPrefs();
@@ -159,6 +142,7 @@ class ViewPrefs {
       await p.setBool('showSteps', showSteps);
       await p.setBool('autoCall', autoCall);
       await p.setBool('showFace', showFace);
+      await p.setString('callDock', callDock);
     } catch (_) {}
   }
 }
@@ -191,25 +175,28 @@ class _BaryonVoiceAppState extends State<BaryonVoiceApp> {
 
   @override
   Widget build(BuildContext context) {
-    final palette = prefs.palette;
-    final scheme = ColorScheme.fromSeed(
-      seedColor: palette.seed,
-      brightness: palette.brightness,
-    );
+    final system = prefs.paletteId == systemPaletteId;
     return MaterialApp(
       title: '슬라임',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        colorScheme: scheme,
-        scaffoldBackgroundColor: palette.background ?? scheme.surface,
-        useMaterial3: true,
+      theme: buildTheme(
+        system ? lightPalette : prefs.paletteFor(Brightness.light),
       ),
-      builder: (context, child) => MediaQuery(
-        data: MediaQuery.of(
-          context,
-        ).copyWith(textScaler: TextScaler.linear(prefs.scale)),
-        child: child!,
-      ),
+      darkTheme: buildTheme(nightPalette),
+      themeMode: system ? ThemeMode.system : ThemeMode.light,
+      // The phone's font size times the app's own (settings › 글자 크기), up to 200%.
+      builder: (context, child) {
+        final media = MediaQuery.of(context);
+        final phone = media.textScaler.scale(16) / 16;
+        return MediaQuery(
+          data: media.copyWith(
+            textScaler: TextScaler.linear(
+              (phone * prefs.scale).clamp(0.85, 2.0),
+            ),
+          ),
+          child: child!,
+        );
+      },
       home: HomeShell(
         prefs: prefs,
         onPrefs: change,
@@ -286,19 +273,19 @@ class _HomeShellState extends State<HomeShell> {
       ),
       bottomNavigationBar: NavigationBar(
         key: const Key('tabs'),
-        height: 60,
+        height: 64,
         selectedIndex: tab,
         labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
         onDestinationSelected: show,
         destinations: const [
           NavigationDestination(
-            icon: Icon(Icons.checklist_outlined),
-            selectedIcon: Icon(Icons.checklist),
+            icon: Icon(Icons.checklist_rounded),
+            selectedIcon: Icon(Icons.checklist_rounded),
             label: '할 일',
           ),
           NavigationDestination(
             icon: Icon(Icons.forum_outlined),
-            selectedIcon: Icon(Icons.forum),
+            selectedIcon: Icon(Icons.forum_rounded),
             label: '대화',
           ),
         ],
@@ -642,11 +629,10 @@ class _CallScreenState extends State<CallScreen> {
                     : inCall
                     ? '통화 종료'
                     : '슬라임에게 전화',
-                backgroundColor: inCall
-                    ? scheme.error
-                    : const Color(0xFF2E9E62),
+                backgroundColor: inCall ? SlimeTone.hangUp : SlimeTone.call,
                 foregroundColor: Colors.white,
                 onPressed: connecting ? null : toggleCall,
+                shape: const CircleBorder(),
                 child: Icon(inCall ? Icons.call_end : Icons.call),
               ),
             ],
@@ -765,13 +751,20 @@ class _CallScreenState extends State<CallScreen> {
 
   void jumpToEnd() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (scroll.hasClients) {
-        scroll.animateTo(
-          scroll.position.maxScrollExtent,
-          duration: const Duration(milliseconds: 200),
-          curve: Curves.easeOut,
-        );
-      }
+      if (!scroll.hasClients) return;
+      scroll
+          .animateTo(
+            scroll.position.maxScrollExtent,
+            duration: const Duration(milliseconds: 200),
+            curve: Curves.easeOut,
+          )
+          .then((_) {
+            // The list can grow while it scrolls (a card, the stage line changing); finish at
+            // the real end so nothing new hides behind the dock.
+            if (!scroll.hasClients) return;
+            final end = scroll.position.maxScrollExtent;
+            if (scroll.position.pixels < end) scroll.jumpTo(end);
+          });
     });
   }
 
@@ -939,6 +932,7 @@ class _CallScreenState extends State<CallScreen> {
           working = false;
           status = '대답이 필요해요';
           haptic(true);
+          jumpToEnd(); // the card must not hide behind the dock
         case 'confirmed':
           working = true;
         case 'dictating':
@@ -1227,261 +1221,471 @@ class _CallScreenState extends State<CallScreen> {
 
   // --- settings ------------------------------------------------------------------------------
 
+  void openHelp() => Navigator.of(
+    context,
+  ).push(MaterialPageRoute<void>(builder: (_) => const HelpPage()));
+
+  /// 설정: a page of rounded groups, most used first. Every change applies at once.
   Future<void> openSettings() async {
-    // Outside the builder: setSheet rebuilds it, and the sheet must show the new value, not reset.
+    // Outside the builder: setPage rebuilds it, and the page must show the new value, not reset.
     var current = prefs;
-    await showModalBottomSheet<void>(
-      context: context,
-      showDragHandle: true,
-      isScrollControlled: true,
-      builder: (context) => StatefulBuilder(
-        builder: (context, setSheet) {
-          void apply(ViewPrefs next) {
-            widget.onPrefs?.call(next);
-            setSheet(() => current = next);
-          }
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (context) => StatefulBuilder(
+          builder: (context, setPage) {
+            void apply(ViewPrefs next) {
+              widget.onPrefs?.call(next);
+              setPage(() => current = next);
+            }
 
-          Widget section(String title) => Padding(
-            padding: const EdgeInsets.only(top: 16, bottom: 6),
-            child: Text(title, style: Theme.of(context).textTheme.titleSmall),
-          );
+            final theme = Theme.of(context);
+            final small = theme.textTheme.bodySmall;
+            const inset = EdgeInsets.symmetric(horizontal: Space.l);
+            Widget padded(Widget child) => Padding(
+              padding: const EdgeInsets.fromLTRB(
+                Space.l,
+                Space.m,
+                Space.l,
+                Space.m,
+              ),
+              child: child,
+            );
+            Widget switchRow(
+              String key,
+              String title,
+              bool value,
+              ValueChanged<bool> onChanged, {
+              String? subtitle,
+            }) => SwitchListTile(
+              key: Key(key),
+              contentPadding: inset,
+              title: Text(title),
+              subtitle: subtitle == null ? null : Text(subtitle),
+              value: value,
+              onChanged: onChanged,
+            );
 
-          return DraggableScrollableSheet(
-            expand: false,
-            initialChildSize: 0.7,
-            maxChildSize: 0.95,
-            builder: (context, controller) => ListView(
-              controller: controller,
-              padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
-              children: [
-                Card(
-                  margin: const EdgeInsets.only(top: 8),
-                  child: ListTile(
-                    key: const Key('secretary'),
-                    leading: const Icon(Icons.badge_outlined),
-                    title: const Text('슬라임에게 알려 주기'),
-                    subtitle: const Text('나에 대해 · 이렇게 써 줘 · 기억 · 연결(MCP)'),
-                    trailing: const Icon(Icons.chevron_right),
-                    onTap: () => Navigator.of(context).push(
-                      MaterialPageRoute<void>(
-                        builder: (_) => const SecretaryPage(),
-                      ),
-                    ),
+            return Scaffold(
+              appBar: AppBar(
+                title: const Text('설정'),
+                actions: [
+                  IconButton(
+                    key: const Key('settings-help'),
+                    onPressed: openHelp,
+                    icon: const Icon(Icons.help_outline_rounded),
+                    tooltip: '사용법',
                   ),
+                ],
+              ),
+              body: ListView(
+                padding: const EdgeInsets.fromLTRB(
+                  Space.l,
+                  0,
+                  Space.l,
+                  Space.xxxl,
                 ),
-                section('알림'),
-                const AlertsSettings(),
-                section('화면'),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    for (final palette in palettes)
-                      ChoiceChip(
-                        key: Key('palette-${palette.id}'),
-                        label: Text(palette.name),
-                        selected: current.paletteId == palette.id,
-                        avatar: CircleAvatar(
-                          backgroundColor: palette.seed,
-                          radius: 8,
+                children: [
+                  Group(
+                    children: [
+                      ListTile(
+                        key: const Key('secretary'),
+                        contentPadding: inset,
+                        leading: const SizedBox.square(
+                          dimension: 44,
+                          child: FloatingFace(size: 44, state: FaceState()),
                         ),
-                        onSelected: (_) =>
-                            apply(current.copy(paletteId: palette.id)),
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                Text('글자 크기 ${(current.scale * 100).round()}%'),
-                Slider(
-                  key: const Key('text-scale'),
-                  value: current.scale,
-                  min: 0.85,
-                  max: 1.6,
-                  divisions: 15,
-                  onChanged: (value) => apply(current.copy(scale: value)),
-                ),
-                SwitchListTile(
-                  key: const Key('show-steps'),
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('진행 단계 보기'),
-                  subtitle: const Text('슬라임이 무엇을 확인하는지 대화에 표시'),
-                  value: current.showSteps,
-                  onChanged: (value) => apply(current.copy(showSteps: value)),
-                ),
-                SwitchListTile(
-                  key: const Key('show-face'),
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('슬라임 얼굴'),
-                  subtitle: const Text(
-                    '듣고 생각하고 말할 때 표정이 바뀌는 떠 있는 얼굴 · 끌어서 옮기고 눌러서 크기 변경',
-                  ),
-                  value: current.showFace,
-                  onChanged: (value) => apply(current.copy(showFace: value)),
-                ),
-                section('소리'),
-                SwitchListTile(
-                  key: const Key('earcons'),
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('효과음'),
-                  subtitle: const Text('띠링 · 동 · 뚝 · 딩동으로 상태 알림'),
-                  value: current.earcons,
-                  onChanged: (value) => apply(current.copy(earcons: value)),
-                ),
-                Text('슬라임 목소리 ${current.voice + 1}번'),
-                Slider(
-                  key: const Key('voice'),
-                  value: current.voice.toDouble(),
-                  min: 0,
-                  max: 9,
-                  divisions: 9,
-                  label: '${current.voice + 1}',
-                  onChanged: (value) =>
-                      apply(current.copy(voice: value.round())),
-                ),
-                Text('말하는 속도 ${current.speed.toStringAsFixed(2)}×'),
-                Slider(
-                  key: const Key('speed'),
-                  value: current.speed,
-                  min: 0.8,
-                  max: 1.4,
-                  divisions: 12,
-                  onChanged: (value) => apply(
-                    current.copy(speed: double.parse(value.toStringAsFixed(2))),
-                  ),
-                ),
-                section('듣기'),
-                const Text('주변 소리 거르기'),
-                const SizedBox(height: 8),
-                SegmentedButton<String>(
-                  key: const Key('filter'),
-                  showSelectedIcon: false,
-                  segments: const [
-                    ButtonSegment(value: 'strict', label: Text('내 목소리만')),
-                    ButtonSegment(value: 'normal', label: Text('또렷한 말')),
-                    ButtonSegment(value: 'off', label: Text('끄기')),
-                  ],
-                  selected: {current.filter},
-                  onSelectionChanged: (value) =>
-                      apply(current.copy(filter: value.first)),
-                ),
-                Padding(
-                  padding: const EdgeInsets.only(top: 6, bottom: 4),
-                  child: Text(switch (current.filter) {
-                    'strict' => '휴대폰 가까이에서 말한 목소리만 듣고, 소음과 옆 사람 말은 버려요',
-                    'normal' => '소음은 버리고, 또렷한 목소리는 누구 것이든 들어요',
-                    _ => '거르지 않아요 (소음이 말로 잘못 들릴 수 있어요)',
-                  }, style: Theme.of(context).textTheme.bodySmall),
-                ),
-                ListTile(
-                  key: const Key('stt-model'),
-                  contentPadding: EdgeInsets.zero,
-                  leading: const Icon(Icons.record_voice_over_outlined),
-                  title: const Text('전사 방식'),
-                  subtitle: Text(
-                    current.sttModel.isEmpty
-                        ? '서버 기본값 · 품질·용량·속도 보고 고르기'
-                        : '${current.sttModel} · 품질·용량·속도 보고 고르기',
-                  ),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: () async {
-                    final chosen = await Navigator.of(context).push<String>(
-                      MaterialPageRoute(
-                        builder: (_) =>
-                            SttModelPage(selected: current.sttModel),
-                      ),
-                    );
-                    if (chosen != null) apply(current.copy(sttModel: chosen));
-                  },
-                ),
-                section('통화'),
-                SwitchListTile(
-                  key: const Key('auto-call'),
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('앱을 열면 바로 전화'),
-                  subtitle: const Text('차에 거치해 두고 쓸 때'),
-                  value: current.autoCall,
-                  onChanged: (value) => apply(current.copy(autoCall: value)),
-                ),
-                SwitchListTile(
-                  key: const Key('keep-awake'),
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('통화 중 화면 켜 두기'),
-                  value: current.keepAwake,
-                  onChanged: (value) => apply(current.copy(keepAwake: value)),
-                ),
-                SwitchListTile(
-                  key: const Key('haptics'),
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('진동'),
-                  value: current.haptics,
-                  onChanged: (value) => apply(current.copy(haptics: value)),
-                ),
-                ListTile(
-                  key: const Key('pin-shortcut'),
-                  contentPadding: EdgeInsets.zero,
-                  leading: const Icon(Icons.add_to_home_screen),
-                  title: const Text('홈 화면에 바로가기 추가'),
-                  subtitle: const Text('한 번 누르면 바로 슬라임에게 전화'),
-                  onTap: () async {
-                    final messenger = ScaffoldMessenger.of(this.context);
-                    Navigator.pop(context);
-                    final ok =
-                        await _channel.invokeMethod<bool>('pinShortcut') ??
-                        false;
-                    if (!ok) {
-                      messenger.showSnackBar(
-                        const SnackBar(
-                          content: Text('이 런처는 바로가기 추가를 지원하지 않아요.'),
+                        title: const Text('슬라임에게 알려 주기'),
+                        subtitle: const Text('나에 대해 · 이렇게 써 줘 · 기억 · 연결(MCP)'),
+                        trailing: const Icon(Icons.chevron_right_rounded),
+                        onTap: () => Navigator.of(context).push(
+                          MaterialPageRoute<void>(
+                            builder: (_) => const SecretaryPage(),
+                          ),
                         ),
-                      );
-                    }
-                  },
-                ),
-                section('대화 · 연결'),
-                ListTile(
-                  key: const Key('clear-history'),
-                  contentPadding: EdgeInsets.zero,
-                  leading: const Icon(Icons.delete_sweep_outlined),
-                  title: const Text('대화 내역 지우기'),
-                  subtitle: Text('휴대폰에 저장된 ${messages.length}개'),
-                  onTap: () {
-                    setState(messages.clear);
-                    History.save(messages);
-                    Navigator.pop(context);
-                  },
-                ),
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: const Icon(Icons.dns_outlined),
-                  title: const Text('서버 설정'),
-                  subtitle: Text(
-                    open
-                        ? '대화 중에는 바꿀 수 없어요'
-                        : (config['server'] as String? ?? ''),
+                      ),
+                    ],
                   ),
-                  enabled: !open,
-                  onTap: () {
-                    Navigator.pop(context);
-                    openServerSettings();
-                  },
-                ),
-                if (updatesEnabled)
-                  ListTile(
-                    key: const Key('check-update'),
-                    contentPadding: EdgeInsets.zero,
-                    leading: const Icon(Icons.system_update_outlined),
-                    title: const Text('업데이트 확인'),
-                    onTap: () {
-                      Navigator.pop(context);
-                      checkForUpdate(this.context, manual: true);
-                    },
+                  const SectionTitle('화면'),
+                  Group(
+                    children: [
+                      padded(
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text('테마', style: theme.textTheme.labelLarge),
+                            const SizedBox(height: Space.s),
+                            Wrap(
+                              spacing: Space.s,
+                              runSpacing: Space.s,
+                              children: [
+                                for (final palette in palettes)
+                                  ChoiceChip(
+                                    key: Key('palette-${palette.id}'),
+                                    label: Text(palette.name),
+                                    selected: current.paletteId == palette.id,
+                                    avatar: palette.id == systemPaletteId
+                                        ? const Icon(
+                                            Icons.brightness_auto_rounded,
+                                            size: 18,
+                                          )
+                                        : CircleAvatar(
+                                            backgroundColor: palette.seed,
+                                            radius: 8,
+                                          ),
+                                    onSelected: (_) => apply(
+                                      current.copy(paletteId: palette.id),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                      padded(
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              '글자 크기 ${(current.scale * 100).round()}%',
+                              style: theme.textTheme.labelLarge,
+                            ),
+                            Text('휴대폰 글자 크기에 곱해져요 (최대 200%)', style: small),
+                            Slider(
+                              key: const Key('text-scale'),
+                              value: current.scale,
+                              min: 0.85,
+                              max: 1.6,
+                              divisions: 15,
+                              onChanged: (value) =>
+                                  apply(current.copy(scale: value)),
+                            ),
+                          ],
+                        ),
+                      ),
+                      switchRow(
+                        'show-face',
+                        '슬라임',
+                        current.showFace,
+                        (value) => apply(current.copy(showFace: value)),
+                        subtitle: '듣고 생각하고 말할 때 표정이 바뀌어요',
+                      ),
+                      switchRow(
+                        'show-steps',
+                        '진행 단계 보기',
+                        current.showSteps,
+                        (value) => apply(current.copy(showSteps: value)),
+                        subtitle: '슬라임이 무엇을 확인하는지 대화에 표시',
+                      ),
+                      padded(
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text('통화 버튼', style: theme.textTheme.labelLarge),
+                            const SizedBox(height: Space.s),
+                            SegmentedButton<String>(
+                              key: const Key('call-dock'),
+                              showSelectedIcon: false,
+                              segments: const [
+                                ButtonSegment(
+                                  value: 'dock',
+                                  label: Text('아래 고정'),
+                                ),
+                                ButtonSegment(
+                                  value: 'free',
+                                  label: Text('자유 이동'),
+                                ),
+                              ],
+                              selected: {current.callDock},
+                              onSelectionChanged: (value) =>
+                                  apply(current.copy(callDock: value.first)),
+                            ),
+                            const SizedBox(height: Space.xs),
+                            Text(
+                              current.freeCallButton
+                                  ? '통화 버튼과 슬라임을 끌어서 원하는 곳에 둬요'
+                                  : '엄지가 닿는 아래에 통화 · 스피커 · 마이크',
+                              style: small,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
                   ),
-                section('연결 상태'),
-                ConnectionPanel(monitor: connection),
-              ],
-            ),
-          );
-        },
+                  const SectionTitle('소리 · 진동'),
+                  Group(
+                    children: [
+                      switchRow(
+                        'earcons',
+                        '효과음',
+                        current.earcons,
+                        (value) => apply(current.copy(earcons: value)),
+                        subtitle: '띠링 · 동 · 뚝 · 딩동으로 상태 알림',
+                      ),
+                      switchRow(
+                        'haptics',
+                        '진동',
+                        current.haptics,
+                        (value) => apply(current.copy(haptics: value)),
+                        subtitle: '전화 · 대답이 필요할 때 · 문제가 생겼을 때',
+                      ),
+                      padded(
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              '슬라임 목소리 ${current.voice + 1}번',
+                              style: theme.textTheme.labelLarge,
+                            ),
+                            Slider(
+                              key: const Key('voice'),
+                              value: current.voice.toDouble(),
+                              min: 0,
+                              max: 9,
+                              divisions: 9,
+                              label: '${current.voice + 1}',
+                              onChanged: (value) =>
+                                  apply(current.copy(voice: value.round())),
+                            ),
+                            Text(
+                              '말하는 속도 ${current.speed.toStringAsFixed(2)}×',
+                              style: theme.textTheme.labelLarge,
+                            ),
+                            Slider(
+                              key: const Key('speed'),
+                              value: current.speed,
+                              min: 0.8,
+                              max: 1.4,
+                              divisions: 12,
+                              onChanged: (value) => apply(
+                                current.copy(
+                                  speed: double.parse(value.toStringAsFixed(2)),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SectionTitle('듣기'),
+                  Group(
+                    children: [
+                      padded(
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              '주변 소리 거르기',
+                              style: theme.textTheme.labelLarge,
+                            ),
+                            const SizedBox(height: Space.s),
+                            SegmentedButton<String>(
+                              key: const Key('filter'),
+                              showSelectedIcon: false,
+                              segments: const [
+                                ButtonSegment(
+                                  value: 'strict',
+                                  label: Text('내 목소리만'),
+                                ),
+                                ButtonSegment(
+                                  value: 'normal',
+                                  label: Text('또렷한 말'),
+                                ),
+                                ButtonSegment(value: 'off', label: Text('끄기')),
+                              ],
+                              selected: {current.filter},
+                              onSelectionChanged: (value) =>
+                                  apply(current.copy(filter: value.first)),
+                            ),
+                            const SizedBox(height: Space.xs),
+                            Text(switch (current.filter) {
+                              'strict' =>
+                                '휴대폰 가까이에서 말한 목소리만 듣고, 소음과 옆 사람 말은 버려요',
+                              'normal' => '소음은 버리고, 또렷한 목소리는 누구 것이든 들어요',
+                              _ => '거르지 않아요 (소음이 말로 잘못 들릴 수 있어요)',
+                            }, style: small),
+                          ],
+                        ),
+                      ),
+                      ListTile(
+                        key: const Key('stt-model'),
+                        contentPadding: inset,
+                        leading: const Icon(Icons.record_voice_over_rounded),
+                        title: const Text('전사 방식'),
+                        subtitle: Text(
+                          current.sttModel.isEmpty
+                              ? '서버 기본값 · 품질·용량·속도 보고 고르기'
+                              : '${current.sttModel} · 품질·용량·속도 보고 고르기',
+                        ),
+                        trailing: const Icon(Icons.chevron_right_rounded),
+                        onTap: () async {
+                          final chosen = await Navigator.of(context)
+                              .push<String>(
+                                MaterialPageRoute(
+                                  builder: (_) =>
+                                      SttModelPage(selected: current.sttModel),
+                                ),
+                              );
+                          if (chosen != null) {
+                            apply(current.copy(sttModel: chosen));
+                          }
+                        },
+                      ),
+                    ],
+                  ),
+                  const SectionTitle('통화'),
+                  Group(
+                    children: [
+                      switchRow(
+                        'auto-call',
+                        '앱을 열면 바로 전화',
+                        current.autoCall,
+                        (value) => apply(current.copy(autoCall: value)),
+                        subtitle: '차에 거치해 두고 쓸 때',
+                      ),
+                      switchRow(
+                        'keep-awake',
+                        '통화 중 화면 켜 두기',
+                        current.keepAwake,
+                        (value) => apply(current.copy(keepAwake: value)),
+                      ),
+                      ListTile(
+                        key: const Key('pin-shortcut'),
+                        contentPadding: inset,
+                        leading: const Icon(Icons.add_to_home_screen_rounded),
+                        title: const Text('홈 화면에 바로가기 추가'),
+                        subtitle: const Text('한 번 누르면 바로 슬라임에게 전화'),
+                        onTap: () async {
+                          final messenger = ScaffoldMessenger.of(this.context);
+                          Navigator.pop(context);
+                          final ok =
+                              await _channel.invokeMethod<bool>(
+                                'pinShortcut',
+                              ) ??
+                              false;
+                          if (!ok) {
+                            messenger.showSnackBar(
+                              const SnackBar(
+                                content: Text('이 런처는 바로가기 추가를 지원하지 않아요.'),
+                              ),
+                            );
+                          }
+                        },
+                      ),
+                    ],
+                  ),
+                  const SectionTitle('알림'),
+                  const Group(
+                    padding: EdgeInsets.fromLTRB(Space.l, 0, Space.l, Space.m),
+                    children: [AlertsSettings()],
+                  ),
+                  const SectionTitle('도움말'),
+                  Group(
+                    children: [
+                      ListTile(
+                        key: const Key('help'),
+                        contentPadding: inset,
+                        leading: const Icon(Icons.help_outline_rounded),
+                        title: const Text('사용법'),
+                        subtitle: const Text('상태 읽는 법 · 말로 시키는 법 · 문제 해결'),
+                        trailing: const Icon(Icons.chevron_right_rounded),
+                        onTap: openHelp,
+                      ),
+                    ],
+                  ),
+                  const SectionTitle('고급'),
+                  Group(
+                    children: [
+                      ListTile(
+                        key: const Key('clear-history'),
+                        contentPadding: inset,
+                        leading: const Icon(Icons.delete_sweep_rounded),
+                        title: const Text('대화 내역 지우기'),
+                        subtitle: Text('휴대폰에 저장된 ${messages.length}개'),
+                        enabled: messages.isNotEmpty,
+                        onTap: () async {
+                          final sure = await showDialog<bool>(
+                            context: context,
+                            builder: (context) => AlertDialog(
+                              title: const Text('대화 내역을 지울까요?'),
+                              content: Text(
+                                '휴대폰에 저장된 ${messages.length}개가 지워져요. 바로 다음에는 되돌릴 수 있어요.',
+                              ),
+                              actions: [
+                                TextButton(
+                                  onPressed: () =>
+                                      Navigator.pop(context, false),
+                                  child: const Text('취소'),
+                                ),
+                                FilledButton(
+                                  key: const Key('clear-history-confirm'),
+                                  onPressed: () => Navigator.pop(context, true),
+                                  child: const Text('지우기'),
+                                ),
+                              ],
+                            ),
+                          );
+                          if (sure != true || !context.mounted) return;
+                          clearHistory();
+                          if (context.mounted) Navigator.pop(context);
+                        },
+                      ),
+                      ListTile(
+                        contentPadding: inset,
+                        leading: const Icon(Icons.dns_rounded),
+                        title: const Text('서버 설정'),
+                        subtitle: Text(
+                          open
+                              ? '대화 중에는 바꿀 수 없어요'
+                              : (config['server'] as String? ?? ''),
+                        ),
+                        enabled: !open,
+                        onTap: () {
+                          Navigator.pop(context);
+                          openServerSettings();
+                        },
+                      ),
+                      if (updatesEnabled)
+                        ListTile(
+                          key: const Key('check-update'),
+                          contentPadding: inset,
+                          leading: const Icon(Icons.system_update_rounded),
+                          title: const Text('업데이트 확인'),
+                          onTap: () {
+                            Navigator.pop(context);
+                            checkForUpdate(this.context, manual: true);
+                          },
+                        ),
+                      padded(ConnectionPanel(monitor: connection)),
+                    ],
+                  ),
+                  const SizedBox(height: Space.l),
+                  Center(child: Text('슬라임 · 바리온 비서', style: small)),
+                ],
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  /// Clears the saved conversation, with a few seconds to undo it.
+  void clearHistory() {
+    final removed = List<Message>.of(messages);
+    setState(messages.clear);
+    History.save(messages);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('대화 ${removed.length}개를 지웠어요.'),
+        action: SnackBarAction(
+          label: '되돌리기',
+          onPressed: () {
+            if (!mounted) return;
+            setState(() => messages.insertAll(0, removed));
+            History.save(messages);
+          },
+        ),
       ),
     );
   }
@@ -1538,243 +1742,331 @@ class _CallScreenState extends State<CallScreen> {
 
   // --- layout --------------------------------------------------------------------------------
 
+  /// The line under 슬라임: what it is doing, in two or three words.
+  String get caption {
+    if (!open && !working && question == null && error == null) {
+      return '무엇을 도와드릴까요?';
+    }
+    if (error != null && !working) return '문제가 생겼어요';
+    return status;
+  }
+
+  /// Details for the stage and the status tooltip: route, echo canceller, filtered noise.
+  String? get callDetail => inCall
+      ? [
+          routeLabel,
+          if (echoCanceller) '에코 제거',
+          if (ignored > 0) '잡음 $ignored건 무시',
+          if (distant > 0) '주변 말소리 $distant건 거름',
+        ].join(' · ')
+      : null;
+
+  bool typingInCall = false;
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final keyboard = MediaQuery.of(context).viewInsets.bottom > 0;
-    final busyBubble =
-        working || (prefs.showSteps && steps.isNotEmpty && working);
+    final busyBubble = working;
+    final free = prefs.freeCallButton;
+    final empty = messages.isEmpty && !busyBubble && question == null;
     return Scaffold(
       body: SafeArea(
-        child: Stack(
+        child: Column(
           children: [
-            Column(
-              children: [
-                // Top bar: background tasks on the left, status chip and gear on the right.
-                SizedBox(
-                  height: 56,
-                  child: Row(
-                    children: [
-                      Expanded(child: _TaskChips(tasks: tasks)),
-                      _StatusChip(
-                        status: status,
-                        line: line,
-                        working: working,
-                        speaking: speaking,
-                        hearing: hearing,
-                        detail: inCall
-                            ? [
-                                routeLabel,
-                                if (echoCanceller) '에코 제거',
-                                if (ignored > 0) '잡음 $ignored건 무시',
-                                if (distant > 0) '주변 말소리 $distant건 거름',
-                              ].join(' · ')
-                            : null,
-                      ),
-                      IconButton(
-                        key: const Key('settings'),
-                        onPressed: openSettings,
-                        icon: const Icon(Icons.settings),
-                        tooltip: '설정',
-                      ),
-                    ],
+            // Top bar: background tasks, the connection pill and the gear. Nothing else.
+            SizedBox(
+              height: 56,
+              child: Row(
+                children: [
+                  Expanded(child: _TaskChips(tasks: tasks)),
+                  if (free || !prefs.showFace)
+                    _StatusChip(
+                      status: status,
+                      line: line,
+                      working: working,
+                      speaking: speaking,
+                      hearing: hearing,
+                      detail: callDetail,
+                    ),
+                  const SizedBox(width: Space.s),
+                  ConnectionPill(monitor: connection),
+                  IconButton(
+                    key: const Key('settings'),
+                    onPressed: openSettings,
+                    icon: const Icon(Icons.settings_rounded),
+                    tooltip: '설정',
                   ),
-                ),
-                ConnectionBar(monitor: connection),
-                if (error != null)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 16),
-                    child: Text(error!, style: TextStyle(color: scheme.error)),
-                  ),
-                // The conversation: the biggest thing on screen. The call button and the face
-                // float over this area only, never over the top bar or the connection row, and
-                // the list keeps room for them at its ends (floatingReserve).
-                Expanded(
-                  child: LayoutBuilder(
-                    builder: (context, box) {
-                      final reserve = floatingReserve(box);
-                      return Stack(
-                        children: [
-                          Positioned.fill(
-                            child:
-                                messages.isEmpty &&
-                                    !busyBubble &&
-                                    question == null
-                                ? Padding(
-                                    padding: EdgeInsets.only(
-                                      top: reserve.top,
-                                      bottom: reserve.bottom,
-                                    ),
-                                    child: _EmptyHint(inCall: inCall),
-                                  )
-                                : ListView.builder(
-                                    controller: scroll,
-                                    // in a call, room for the floating speaker and mic buttons
-                                    padding: EdgeInsets.fromLTRB(
-                                      12,
-                                      math.max(4, reserve.top),
-                                      12,
-                                      math.max(
-                                        inCall ? 112 : 16,
-                                        reserve.bottom,
-                                      ),
-                                    ),
-                                    itemCount:
-                                        messages.length +
-                                        (busyBubble ? 1 : 0) +
-                                        (question != null ? 1 : 0),
-                                    itemBuilder: (context, index) {
-                                      if (index < messages.length) {
-                                        final previous = index > 0
-                                            ? messages[index - 1]
-                                            : null;
-                                        return _Bubble(
-                                          message: messages[index],
-                                          showTime:
-                                              previous == null ||
-                                              messages[index].at
-                                                      .difference(previous.at)
-                                                      .inMinutes >=
-                                                  10,
-                                        );
-                                      }
-                                      if (busyBubble &&
-                                          index == messages.length) {
-                                        return _WorkingBubble(
-                                          steps: prefs.showSteps
-                                              ? steps
-                                              : const [],
-                                          liveText: liveText,
-                                        );
-                                      }
-                                      return _QuestionCard(
-                                        question: question!,
-                                        onAnswer: send,
-                                      );
-                                    },
-                                  ),
-                          ),
-                          if (prefs.showFace) floatingFace(box),
-                          // Drag it anywhere in the conversation; the spot is remembered.
-                          floatingCallButton(box, scheme),
-                        ],
-                      );
-                    },
-                  ),
-                ),
-                // Input: typing, with on-prem dictation.
-                if (recording || uploadStage != null) recordBar(scheme),
-                Padding(
-                  padding: EdgeInsets.fromLTRB(4, 4, keyboard ? 12 : 84, 10),
-                  child: Row(
-                    children: [
-                      IconButton(
-                        key: const Key('attach'),
-                        onPressed: recording || uploadStage != null
-                            ? null
-                            : openAttach,
-                        icon: const Icon(Icons.add_circle_outline),
-                        tooltip: '사진 · 녹음',
-                      ),
-                      Expanded(
-                        child: TextField(
-                          key: const Key('input'),
-                          controller: input,
-                          minLines: 1,
-                          maxLines: 4,
-                          textInputAction: TextInputAction.send,
-                          onSubmitted: (_) => send(),
-                          onChanged: (_) {
-                            if (inCall) _channel.invokeMethod('typing');
-                          },
-                          decoration: InputDecoration(
-                            hintText: dictating
-                                ? '말씀하세요… 다시 누르면 받아씁니다'
-                                : '슬라임에게 입력',
-                            filled: true,
-                            fillColor: scheme.surfaceContainerHigh,
-                            border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(24),
-                              borderSide: BorderSide.none,
-                            ),
-                            contentPadding: const EdgeInsets.symmetric(
-                              horizontal: 16,
-                              vertical: 12,
-                            ),
-                            suffixIcon: IconButton(
-                              key: const Key('dictate'),
-                              onPressed: toggleDictation,
-                              icon: Icon(
-                                dictating
-                                    ? Icons.stop_circle
-                                    : Icons.keyboard_voice,
-                                color: dictating ? scheme.error : null,
-                              ),
-                              tooltip: dictating ? '받아쓰기 끝내기' : '말로 입력 (받아쓰기)',
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      IconButton.filled(
-                        key: const Key('send'),
-                        onPressed: send,
-                        icon: const Icon(Icons.send),
-                        tooltip: '보내기',
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-            // Speaker and mute float at the bottom right during a call.
-            if (!keyboard && inCall)
-              Positioned(
-                right: 12,
-                bottom: 8,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (inCall) ...[
-                      FloatingActionButton.small(
-                        heroTag: 'speaker',
-                        tooltip: route == 'speaker' ? '스피커 끄기' : '스피커 켜기',
-                        backgroundColor: route == 'speaker'
-                            ? scheme.primary
-                            : scheme.secondaryContainer,
-                        foregroundColor: route == 'speaker'
-                            ? scheme.onPrimary
-                            : scheme.onSecondaryContainer,
-                        onPressed: toggleSpeaker,
-                        child: Icon(
-                          route == 'bluetooth'
-                              ? Icons.bluetooth_audio
-                              : Icons.volume_up,
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                      MicActivityRing(
-                        key: const Key('mic-button-ring'),
-                        activity: micActivity,
-                        level: micInput,
-                        size: 56,
-                        badge: false,
-                        radius: 0.4,
-                        child: FloatingActionButton.small(
-                          heroTag: 'mute',
-                          tooltip: line == Line.muted ? '마이크 켜기' : '마이크 끄기',
-                          onPressed: () => _channel.invokeMethod('mute', {
-                            'muted': line != Line.muted,
-                          }),
-                          child: Icon(
-                            line == Line.muted ? Icons.mic_off : Icons.mic,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
+                ],
               ),
+            ),
+            ConnectionBanner(monitor: connection),
+            if (error != null)
+              _ErrorLine(
+                message: error!,
+                onClose: () => setState(() => error = null),
+              ),
+            // 슬라임 is the status: big, in the middle, with one line under it.
+            if (!free && prefs.showFace && !empty)
+              _Stage(
+                mood: faceMood,
+                state: faceState,
+                activity: micActivity,
+                level: micInput,
+                caption: caption,
+                detail: callDetail,
+                // On a short screen (landscape, split screen) the big stage would leave the
+                // conversation no room, so it stays a compact row.
+                large: inCall && MediaQuery.sizeOf(context).height >= 640,
+                line: line,
+                hearing: hearing,
+              ),
+            // The conversation: the biggest thing on screen.
+            Expanded(
+              child: LayoutBuilder(
+                builder: (context, box) {
+                  final reserve = free
+                      ? floatingReserve(box)
+                      : (top: 0.0, bottom: 0.0);
+                  return Stack(
+                    children: [
+                      Positioned.fill(
+                        child: empty
+                            ? Padding(
+                                padding: EdgeInsets.only(
+                                  top: reserve.top,
+                                  bottom: reserve.bottom,
+                                ),
+                                child: _Welcome(
+                                  inCall: inCall,
+                                  face: !free && prefs.showFace
+                                      ? _StageFace(
+                                          state: faceState,
+                                          activity: micActivity,
+                                          level: micInput,
+                                          size: 168,
+                                        )
+                                      : null,
+                                  caption: caption,
+                                  status: inCall
+                                      ? _StatusLine(
+                                          mood: faceMood,
+                                          caption: caption,
+                                          line: line,
+                                          hearing: hearing,
+                                        )
+                                      : null,
+                                  onAsk: (text) {
+                                    input.text = text;
+                                    send();
+                                  },
+                                  onHelp: openHelp,
+                                ),
+                              )
+                            : ListView.builder(
+                                controller: scroll,
+                                padding: EdgeInsets.fromLTRB(
+                                  Space.l,
+                                  math.max(Space.xs, reserve.top),
+                                  Space.l,
+                                  math.max(Space.l, reserve.bottom),
+                                ),
+                                itemCount:
+                                    messages.length +
+                                    (busyBubble ? 1 : 0) +
+                                    (question != null ? 1 : 0),
+                                itemBuilder: (context, index) {
+                                  if (index < messages.length) {
+                                    final previous = index > 0
+                                        ? messages[index - 1]
+                                        : null;
+                                    return _Bubble(
+                                      message: messages[index],
+                                      showTime:
+                                          previous == null ||
+                                          messages[index].at
+                                                  .difference(previous.at)
+                                                  .inMinutes >=
+                                              10,
+                                    );
+                                  }
+                                  if (busyBubble && index == messages.length) {
+                                    return _WorkingBubble(
+                                      steps: prefs.showSteps ? steps : const [],
+                                      liveText: liveText,
+                                    );
+                                  }
+                                  return _QuestionCard(
+                                    question: question!,
+                                    onAnswer: send,
+                                  );
+                                },
+                              ),
+                      ),
+                      if (free && prefs.showFace) floatingFace(box),
+                      if (free) floatingCallButton(box, scheme),
+                    ],
+                  );
+                },
+              ),
+            ),
+            if (recording || uploadStage != null) recordBar(scheme),
+            dock(scheme, keyboard),
+          ],
+        ),
+      ),
+    );
+  }
+
+  FaceState get faceState => FaceState(
+    mood: faceMood,
+    mic: hearing || recording ? (recording ? recordLevel : micLevel) : 0,
+    voice: speaking ? voiceLevel : 0,
+  );
+
+  /// The input field: typing, with on-prem dictation.
+  Widget inputField(ColorScheme scheme) => TextField(
+    key: const Key('input'),
+    controller: input,
+    minLines: 1,
+    maxLines: 4,
+    textInputAction: TextInputAction.send,
+    onSubmitted: (_) => send(),
+    onChanged: (_) {
+      if (inCall) _channel.invokeMethod('typing');
+    },
+    decoration: InputDecoration(
+      hintText: dictating ? '말씀하세요… 다시 누르면 받아씁니다' : '슬라임에게 입력',
+      contentPadding: const EdgeInsets.fromLTRB(20, 14, 4, 14),
+      suffixIcon: IconButton(
+        key: const Key('dictate'),
+        onPressed: toggleDictation,
+        icon: Icon(
+          dictating ? Icons.stop_circle_rounded : Icons.keyboard_voice_rounded,
+          color: dictating ? scheme.error : null,
+        ),
+        tooltip: dictating ? '받아쓰기 끝내기' : '말로 입력 (받아쓰기)',
+      ),
+    ),
+  );
+
+  /// The bottom dock, in reach of the thumb. At rest: + · input · call (or send while there is
+  /// text). In a call: speaker · hang up · mic · keyboard, each with a label.
+  Widget dock(ColorScheme scheme, bool keyboard) {
+    final free = prefs.freeCallButton;
+    final callControls = inCall && !(keyboard && typingInCall);
+    final attach = IconButton(
+      key: const Key('attach'),
+      onPressed: recording || uploadStage != null ? null : openAttach,
+      icon: const Icon(Icons.add_circle_outline_rounded),
+      tooltip: '사진 · 녹음',
+    );
+    Widget inputRow({required bool withCall}) => ValueListenableBuilder(
+      valueListenable: input,
+      builder: (context, value, _) {
+        final hasText = value.text.trim().isNotEmpty;
+        return Row(
+          children: [
+            attach,
+            Expanded(child: inputField(scheme)),
+            const SizedBox(width: Space.s),
+            if (hasText || !withCall)
+              IconButton.filled(
+                key: const Key('send'),
+                onPressed: send,
+                icon: const Icon(Icons.arrow_upward_rounded),
+                tooltip: '보내기',
+                style: IconButton.styleFrom(minimumSize: const Size(52, 52)),
+              )
+            else
+              _CallButton(
+                connecting: line == Line.connecting,
+                inCall: false,
+                onPressed: toggleCall,
+              ),
+          ],
+        );
+      },
+    );
+    final controls = Row(
+      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _DockButton(
+          label: route == 'bluetooth' ? '블루투스' : '스피커',
+          tooltip: route == 'speaker' ? '스피커 끄기' : '스피커 켜기',
+          on: route == 'speaker',
+          icon: route == 'bluetooth' ? Icons.bluetooth_audio : Icons.volume_up,
+          onPressed: toggleSpeaker,
+        ),
+        if (!free)
+          Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _CallButton(
+                connecting: line == Line.connecting,
+                inCall: true,
+                onPressed: toggleCall,
+              ),
+              const SizedBox(height: Space.xs),
+              const _DockLabel('끊기'),
+            ],
+          ),
+        _DockButton(
+          label: line == Line.muted ? '마이크 꺼짐' : '마이크',
+          tooltip: line == Line.muted ? '마이크 켜기' : '마이크 끄기',
+          on: line == Line.muted,
+          danger: line == Line.muted,
+          icon: line == Line.muted ? Icons.mic_off : Icons.mic,
+          ring: MicActivityRing(
+            key: const Key('mic-button-ring'),
+            activity: micActivity,
+            level: micInput,
+            size: 64,
+            badge: false,
+            radius: 0.46,
+          ),
+          onPressed: () =>
+              _channel.invokeMethod('mute', {'muted': line != Line.muted}),
+        ),
+        _DockButton(
+          key: const Key('keyboard'),
+          label: '입력',
+          tooltip: '글로 입력',
+          on: typingInCall,
+          icon: Icons.keyboard_rounded,
+          onPressed: () => setState(() => typingInCall = !typingInCall),
+        ),
+      ],
+    );
+    return AnimatedSize(
+      duration: Motion.reduced(context) ? Duration.zero : Motion.state,
+      curve: Motion.curve,
+      child: Container(
+        key: const Key('dock'),
+        margin: const EdgeInsets.fromLTRB(Space.m, Space.xs, Space.m, Space.m),
+        padding: const EdgeInsets.all(Space.s),
+        decoration: BoxDecoration(
+          color: scheme.surfaceContainerLow,
+          borderRadius: BorderRadius.circular(Corner.dock),
+          border: Border.all(color: scheme.outlineVariant),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.18),
+              blurRadius: 24,
+              offset: const Offset(0, 6),
+            ),
+          ],
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (!inCall) inputRow(withCall: !free),
+            if (inCall && (typingInCall || keyboard)) ...[
+              inputRow(withCall: false),
+              if (callControls) const SizedBox(height: Space.s),
+            ],
+            if (callControls) controls,
           ],
         ),
       ),
@@ -1885,7 +2177,7 @@ class _StatusChipState extends State<_StatusChip>
       message: widget.detail ?? widget.status,
       child: Container(
         key: const Key('status-chip'),
-        margin: const EdgeInsets.only(left: 8),
+        margin: const EdgeInsets.only(left: Space.s),
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
         decoration: BoxDecoration(
           color: scheme.surfaceContainerHigh,
@@ -1899,7 +2191,7 @@ class _StatusChipState extends State<_StatusChip>
             Text(
               widget.status,
               key: const Key('status'),
-              style: const TextStyle(fontSize: 13),
+              style: Theme.of(context).textTheme.labelMedium,
             ),
           ],
         ),
@@ -1976,25 +2268,27 @@ class _Bubble extends StatelessWidget {
               padding: const EdgeInsets.symmetric(vertical: 8),
               child: Text(
                 '${message.at.month}/${message.at.day} ${message.at.hour.toString().padLeft(2, '0')}:${message.at.minute.toString().padLeft(2, '0')}',
-                style: TextStyle(color: scheme.outline, fontSize: 11),
+                style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
               ),
             ),
           ),
         if (message.text.isNotEmpty || message.shown != null)
           Container(
             key: const Key('bubble'),
-            margin: const EdgeInsets.symmetric(vertical: 3),
+            margin: const EdgeInsets.symmetric(vertical: Space.xs),
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
             constraints: BoxConstraints(
               maxWidth: MediaQuery.of(context).size.width * 0.82,
             ),
             decoration: BoxDecoration(
-              color: me ? scheme.primaryContainer : scheme.surfaceContainerHigh,
+              color: me ? scheme.primary : scheme.surfaceContainerHigh,
               borderRadius: BorderRadius.only(
-                topLeft: const Radius.circular(16),
-                topRight: const Radius.circular(16),
-                bottomLeft: Radius.circular(me ? 16 : 4),
-                bottomRight: Radius.circular(me ? 4 : 16),
+                topLeft: const Radius.circular(Corner.card),
+                topRight: const Radius.circular(Corner.card),
+                bottomLeft: Radius.circular(me ? Corner.card : 6),
+                bottomRight: Radius.circular(me ? 6 : Corner.card),
               ),
             ),
             child: Column(
@@ -2023,10 +2317,8 @@ class _Bubble extends StatelessWidget {
                 if (message.text.isNotEmpty)
                   SelectableText(
                     message.text,
-                    style: TextStyle(
-                      fontSize: 16,
-                      height: 1.4,
-                      color: me ? scheme.onPrimaryContainer : scheme.onSurface,
+                    style: Theme.of(context).textTheme.bodyLarge?.copyWith(
+                      color: me ? scheme.onPrimary : scheme.onSurface,
                     ),
                   ),
                 if ((message.shown?['transcript'] as String? ?? '').isNotEmpty)
@@ -2094,14 +2386,17 @@ class _WorkingBubble extends StatelessWidget {
       alignment: Alignment.centerLeft,
       child: Container(
         key: const Key('working'),
-        margin: const EdgeInsets.symmetric(vertical: 3),
-        padding: const EdgeInsets.all(12),
+        margin: const EdgeInsets.symmetric(vertical: Space.xs),
+        padding: const EdgeInsets.all(Space.m),
         constraints: BoxConstraints(
           maxWidth: MediaQuery.of(context).size.width * 0.82,
         ),
         decoration: BoxDecoration(
-          border: Border.all(color: scheme.outlineVariant),
-          borderRadius: BorderRadius.circular(16),
+          color: SlimeTone.of(context).thinking.withValues(alpha: 0.08),
+          border: Border.all(
+            color: SlimeTone.of(context).thinking.withValues(alpha: 0.45),
+          ),
+          borderRadius: BorderRadius.circular(Corner.card),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -2139,8 +2434,8 @@ class _WorkingBubble extends StatelessWidget {
                       color: step.failed
                           ? scheme.error
                           : step.done
-                          ? scheme.primary
-                          : scheme.outline,
+                          ? SlimeTone.of(context).ok
+                          : SlimeTone.of(context).thinking,
                     ),
                     const SizedBox(width: 6),
                     Flexible(
@@ -2185,40 +2480,43 @@ class _QuestionCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
+    final tone = SlimeTone.of(context);
     return Container(
-      margin: const EdgeInsets.symmetric(vertical: 6),
-      padding: const EdgeInsets.all(14),
+      key: const Key('question'),
+      margin: const EdgeInsets.symmetric(vertical: Space.s),
+      padding: const EdgeInsets.all(Space.l),
       decoration: BoxDecoration(
-        color: scheme.tertiaryContainer,
-        borderRadius: BorderRadius.circular(16),
+        color: Color.alphaBlend(
+          tone.question.withValues(alpha: 0.14),
+          scheme.surfaceContainerLow,
+        ),
+        border: Border.all(color: tone.question, width: 1.5),
+        borderRadius: BorderRadius.circular(Corner.card),
       ),
       child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text(
-            question,
-            style: TextStyle(fontSize: 17, color: scheme.onTertiaryContainer),
-            textAlign: TextAlign.center,
-          ),
-          const SizedBox(height: 12),
+          Text(question, style: Theme.of(context).textTheme.titleMedium),
+          const SizedBox(height: Space.m),
           Row(
             children: [
               Expanded(
                 child: FilledButton(
                   onPressed: () => onAnswer('응'),
                   style: FilledButton.styleFrom(
-                    minimumSize: const Size.fromHeight(52),
+                    minimumSize: const Size.fromHeight(56),
                   ),
-                  child: const Text('응, 진행해', style: TextStyle(fontSize: 17)),
+                  child: const Text('응, 진행해'),
                 ),
               ),
-              const SizedBox(width: 12),
+              const SizedBox(width: Space.m),
               Expanded(
                 child: OutlinedButton(
                   onPressed: () => onAnswer('아니'),
                   style: OutlinedButton.styleFrom(
-                    minimumSize: const Size.fromHeight(52),
+                    minimumSize: const Size.fromHeight(56),
                   ),
-                  child: const Text('아니', style: TextStyle(fontSize: 17)),
+                  child: const Text('아니'),
                 ),
               ),
             ],
@@ -2229,41 +2527,549 @@ class _QuestionCard extends StatelessWidget {
   }
 }
 
-class _EmptyHint extends StatelessWidget {
-  const _EmptyHint({required this.inCall});
+/// The slime, with the microphone ring around it while it listens.
+class _StageFace extends StatelessWidget {
+  const _StageFace({
+    required this.state,
+    required this.activity,
+    required this.level,
+    required this.size,
+  });
+
+  final FaceState state;
+  final MicActivity activity;
+  final double level;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) => AnimatedContainer(
+    duration: Motion.reduced(context) ? Duration.zero : Motion.morph,
+    curve: Motion.curve,
+    width: size,
+    height: size,
+    child: MicActivityRing(
+      key: const Key('face'),
+      activity: activity,
+      level: level,
+      size: size,
+      // The badge names the mic state with an icon, not colour alone.
+      badge: true,
+      radius: 0.47,
+      child: FloatingFace(size: size, state: state),
+    ),
+  );
+}
+
+/// 슬라임 on stage: the slime and one big line saying what it is doing. Large in a call, a
+/// compact row otherwise so the conversation keeps the space.
+class _Stage extends StatelessWidget {
+  const _Stage({
+    required this.mood,
+    required this.state,
+    required this.activity,
+    required this.level,
+    required this.caption,
+    required this.line,
+    required this.hearing,
+    this.detail,
+    this.large = false,
+  });
+
+  final FaceMood mood;
+  final FaceState state;
+  final MicActivity activity;
+  final double level;
+  final String caption;
+  final String? detail;
+  final bool large;
+  final Line line;
+  final bool hearing;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final tone = SlimeTone.of(context);
+    final text = _StatusLine(
+      mood: mood,
+      caption: caption,
+      line: line,
+      hearing: hearing,
+      large: large,
+    );
+    if (!large) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(Space.l, 0, Space.l, Space.xs),
+        child: Row(
+          children: [
+            _StageFace(
+              state: state,
+              activity: activity,
+              level: level,
+              size: 64,
+            ),
+            const SizedBox(width: Space.m),
+            Expanded(
+              child: Align(alignment: Alignment.centerLeft, child: text),
+            ),
+          ],
+        ),
+      );
+    }
+    return Padding(
+      padding: const EdgeInsets.only(bottom: Space.s),
+      child: Column(
+        children: [
+          _StageFace(state: state, activity: activity, level: level, size: 128),
+          const SizedBox(height: Space.xs),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: Space.xl),
+            child: text,
+          ),
+          if (detail != null && detail!.isNotEmpty)
+            Text(
+              detail!,
+              key: const Key('call-detail'),
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+          if (tone.stage.a < 0) const SizedBox.shrink(),
+        ],
+      ),
+    );
+  }
+}
+
+/// The state line under 슬라임: a moving icon and one sentence, announced to TalkBack.
+class _StatusLine extends StatelessWidget {
+  const _StatusLine({
+    required this.mood,
+    required this.caption,
+    required this.line,
+    required this.hearing,
+    this.large = true,
+  });
+
+  final FaceMood mood;
+  final String caption;
+  final Line line;
+  final bool hearing;
+  final bool large;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final color = moodColor(context, mood);
+    return Semantics(
+      liveRegion: true,
+      label: '슬라임: $caption',
+      excludeSemantics: true,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _MoodIcon(mood: mood, line: line, hearing: hearing, color: color),
+          const SizedBox(width: Space.s),
+          Flexible(
+            child: AnimatedSwitcher(
+              duration: Motion.reduced(context) ? Duration.zero : Motion.state,
+              child: Text(
+                caption,
+                key: const Key('status'),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                textAlign: large ? TextAlign.center : TextAlign.start,
+                style:
+                    (large
+                            ? theme.textTheme.headlineSmall
+                            : theme.textTheme.titleMedium)
+                        ?.copyWith(color: mood == FaceMood.idle ? null : color),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+Color moodColor(BuildContext context, FaceMood mood) {
+  final tone = SlimeTone.of(context);
+  return switch (mood) {
+    FaceMood.idle => Theme.of(context).colorScheme.onSurface,
+    FaceMood.listening => tone.listening,
+    FaceMood.thinking => tone.thinking,
+    FaceMood.speaking => tone.speaking,
+    FaceMood.question => tone.question,
+    FaceMood.error => tone.error,
+  };
+}
+
+/// The small icon before the state line: an ear that keeps moving while it listens (more while
+/// you speak), a spinner while it works, sound waves while it talks.
+class _MoodIcon extends StatefulWidget {
+  const _MoodIcon({
+    required this.mood,
+    required this.line,
+    required this.hearing,
+    required this.color,
+  });
+
+  final FaceMood mood;
+  final Line line;
+  final bool hearing;
+  final Color color;
+
+  @override
+  State<_MoodIcon> createState() => _MoodIconState();
+}
+
+class _MoodIconState extends State<_MoodIcon>
+    with SingleTickerProviderStateMixin {
+  late final pulse = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 900),
+  );
+
+  bool get listening => widget.mood == FaceMood.listening;
+
+  void sync() {
+    if (listening && !pulse.isAnimating) {
+      pulse.repeat(reverse: true);
+    } else if (!listening && pulse.isAnimating) {
+      pulse.stop();
+    }
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    sync();
+  }
+
+  @override
+  void didUpdateWidget(_MoodIcon old) {
+    super.didUpdateWidget(old);
+    sync();
+  }
+
+  @override
+  void dispose() {
+    pulse.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = widget.color;
+    return switch (widget.mood) {
+      FaceMood.listening => AnimatedBuilder(
+        animation: pulse,
+        builder: (context, child) => Transform.scale(
+          scale: 1 + (widget.hearing ? 0.35 : 0.12) * pulse.value,
+          child: child,
+        ),
+        child: Icon(Icons.hearing_rounded, key: const Key('ear'), color: c),
+      ),
+      FaceMood.thinking => SizedBox.square(
+        dimension: 20,
+        child: CircularProgressIndicator(strokeWidth: 2.5, color: c),
+      ),
+      FaceMood.speaking => Icon(Icons.graphic_eq_rounded, color: c),
+      FaceMood.question => Icon(Icons.help_rounded, color: c),
+      FaceMood.error => Icon(Icons.error_rounded, color: c),
+      FaceMood.idle =>
+        widget.line == Line.muted
+            ? Icon(Icons.mic_off_rounded, color: SlimeTone.of(context).error)
+            : const SizedBox.shrink(),
+    };
+  }
+}
+
+/// The first screen of an empty conversation: 슬라임, a greeting, three things to try and help.
+class _Welcome extends StatelessWidget {
+  const _Welcome({
+    required this.inCall,
+    required this.caption,
+    required this.onAsk,
+    required this.onHelp,
+    this.face,
+    this.status,
+  });
 
   final bool inCall;
+  final String caption;
+  final Widget? face;
+
+  /// The live state line, shown instead of the greeting during a call.
+  final Widget? status;
+  final ValueChanged<String> onAsk;
+  final VoidCallback onHelp;
+
+  static const examples = ['오늘 일정 요약해 줘', '열린 PR이랑 CI 알려줘', '할 일 세 개만'];
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(Space.xxl),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ?face,
+            const SizedBox(height: Space.m),
+            if (inCall && status != null)
+              KeyedSubtree(key: const Key('welcome'), child: status!)
+            else
+              Text(
+                inCall ? '듣고 있어요' : caption,
+                key: const Key('welcome'),
+                textAlign: TextAlign.center,
+                style: theme.textTheme.headlineSmall,
+              ),
+            const SizedBox(height: Space.s),
+            Text(
+              inCall ? '편하게 말씀하세요.' : '초록 버튼을 누르고 말하거나, 아래에 입력하세요.',
+              textAlign: TextAlign.center,
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: Space.xl),
+            Wrap(
+              alignment: WrapAlignment.center,
+              spacing: Space.s,
+              runSpacing: Space.s,
+              children: [
+                for (final text in examples)
+                  ActionChip(label: Text(text), onPressed: () => onAsk(text)),
+              ],
+            ),
+            const SizedBox(height: Space.s),
+            TextButton.icon(
+              key: const Key('help-link'),
+              onPressed: onHelp,
+              icon: const Icon(Icons.help_outline_rounded, size: 20),
+              label: const Text('사용법 보기'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// A problem the person should know about, with a way to dismiss it.
+class _ErrorLine extends StatelessWidget {
+  const _ErrorLine({required this.message, required this.onClose});
+
+  final String message;
+  final VoidCallback onClose;
+
+  @override
+  Widget build(BuildContext context) {
+    final tone = SlimeTone.of(context);
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      key: const Key('error'),
+      margin: const EdgeInsets.fromLTRB(Space.m, 0, Space.m, Space.s),
+      padding: const EdgeInsets.only(left: Space.l),
+      decoration: BoxDecoration(
+        color: Color.alphaBlend(
+          tone.error.withValues(alpha: 0.14),
+          scheme.surfaceContainerLow,
+        ),
+        borderRadius: BorderRadius.circular(Corner.card),
+        border: Border.all(color: tone.error.withValues(alpha: 0.5)),
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.error_outline_rounded, color: tone.error),
+          const SizedBox(width: Space.m),
+          Expanded(
+            child: Semantics(
+              liveRegion: true,
+              child: Text(
+                message,
+                style: Theme.of(context).textTheme.bodyMedium,
+              ),
+            ),
+          ),
+          IconButton(
+            onPressed: onClose,
+            icon: const Icon(Icons.close_rounded),
+            tooltip: '닫기',
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Call (green) or hang up (red). A ring turns while it connects.
+class _CallButton extends StatelessWidget {
+  const _CallButton({
+    required this.connecting,
+    required this.inCall,
+    required this.onPressed,
+  });
+
+  final bool connecting;
+  final bool inCall;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final size = inCall ? 72.0 : 56.0;
+    final color = inCall ? SlimeTone.hangUp : SlimeTone.call;
+    return SizedBox.square(
+      dimension: size + 8,
+      child: Stack(
+        alignment: Alignment.center,
+        children: [
+          if (connecting)
+            SizedBox.square(
+              dimension: size + 8,
+              child: const CircularProgressIndicator(
+                key: Key('call-connecting'),
+                strokeWidth: 3,
+              ),
+            ),
+          Tooltip(
+            message: connecting
+                ? '연결하는 중'
+                : inCall
+                ? '통화 종료'
+                : '슬라임에게 전화',
+            child: Semantics(
+              button: true,
+              child: Material(
+                key: const Key('call'),
+                color: color,
+                shape: const CircleBorder(),
+                elevation: 0,
+                child: InkWell(
+                  customBorder: const CircleBorder(),
+                  onTap: connecting ? null : onPressed,
+                  child: AnimatedContainer(
+                    duration: Motion.reduced(context)
+                        ? Duration.zero
+                        : Motion.state,
+                    curve: Motion.curve,
+                    width: size,
+                    height: size,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      boxShadow: [
+                        BoxShadow(
+                          color: color.withValues(alpha: 0.45),
+                          blurRadius: 18,
+                          offset: const Offset(0, 6),
+                        ),
+                      ],
+                    ),
+                    child: Icon(
+                      inCall ? Icons.call_end : Icons.call,
+                      color: Colors.white,
+                      size: inCall ? 32 : 26,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _DockLabel extends StatelessWidget {
+  const _DockLabel(this.text);
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => ExcludeSemantics(
+    child: Text(
+      text,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+        color: Theme.of(context).colorScheme.onSurfaceVariant,
+      ),
+    ),
+  );
+}
+
+/// A round 56 dp control in the call dock with its name under it.
+class _DockButton extends StatelessWidget {
+  const _DockButton({
+    super.key,
+    required this.label,
+    required this.tooltip,
+    required this.icon,
+    required this.onPressed,
+    this.on = false,
+    this.danger = false,
+    this.ring,
+  });
+
+  final String label;
+  final String tooltip;
+  final IconData icon;
+  final VoidCallback onPressed;
+  final bool on;
+  final bool danger;
+  final MicActivityRing? ring;
 
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(32),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              inCall ? Icons.hearing : Icons.forum_outlined,
-              size: 40,
-              color: scheme.outline,
+    final tone = SlimeTone.of(context);
+    final background = danger
+        ? tone.error
+        : on
+        ? scheme.primary
+        : scheme.surfaceContainerHighest;
+    final foreground = danger
+        ? Colors.white
+        : on
+        ? scheme.onPrimary
+        : scheme.onSurface;
+    final button = IconButton(
+      onPressed: onPressed,
+      tooltip: tooltip,
+      icon: Icon(icon),
+      style: IconButton.styleFrom(
+        backgroundColor: background,
+        foregroundColor: foreground,
+        minimumSize: const Size(56, 56),
+      ),
+    );
+    return SizedBox(
+      width: 80,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SizedBox(
+            height: 80,
+            child: Center(
+              child: ring == null
+                  ? button
+                  : MicActivityRing(
+                      key: ring!.key,
+                      activity: ring!.activity,
+                      level: ring!.level,
+                      size: ring!.size,
+                      badge: false,
+                      radius: ring!.radius,
+                      child: button,
+                    ),
             ),
-            const SizedBox(height: 12),
-            Text(
-              inCall
-                  ? '듣고 있어요. 편하게 말씀하세요.'
-                  : '왼쪽 위 초록 버튼으로 전화하거나,\n아래에 입력해 보세요.',
-              textAlign: TextAlign.center,
-              style: TextStyle(color: scheme.onSurfaceVariant),
-            ),
-            const SizedBox(height: 16),
-            Text(
-              '"열린 PR이랑 CI 알려줘" · "할 일 세 개만" · "로그인 버그 맡겨 줘"',
-              textAlign: TextAlign.center,
-              style: TextStyle(color: scheme.outline, fontSize: 12),
-            ),
-          ],
-        ),
+          ),
+          _DockLabel(label),
+        ],
       ),
     );
   }

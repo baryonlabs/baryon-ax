@@ -49,7 +49,7 @@ IconData micActivityIcon(MicActivity activity) => switch (activity) {
 
 /// Logo B blue slime colours (same family as the face's teal ripples).
 class _Ink {
-  static const slime = Color(0xFF5CC7DB); // TEAL in shaders/face.frag
+  static const slime = Color(0xFF5CC7DB); // SlimeTone.listening (dark)
   static const speech = Color(0xFFBFF3FF);
   static const quiet = Color(0xFF8FA3C7);
   static const muted = Color(0xFF8A8F9C);

@@ -227,7 +227,8 @@ void main() {
           home: Scaffold(
             body: Column(
               children: [
-                ConnectionBar(monitor: monitor),
+                ConnectionPill(monitor: monitor),
+                ConnectionBanner(monitor: monitor),
                 ConnectionPanel(monitor: monitor),
               ],
             ),
@@ -241,21 +242,53 @@ void main() {
     String text(WidgetTester tester, String key) =>
         tester.widget<Text>(find.byKey(Key(key))).data!;
 
-    testWidgets('connected: backend and latency in the bar', (tester) async {
+    testWidgets('connected: backend and latency in the pill, no banner', (
+      tester,
+    ) async {
       await show(tester, okAnswer());
-      expect(text(tester, 'connection-gateway'), '게이트웨이 연결됨');
-      expect(text(tester, 'connection-brain'), '브레인 B300 4ms');
+      expect(text(tester, 'connection-summary'), '연결 좋음 · B300 4ms');
+      expect(find.byKey(const Key('connection-banner')), findsNothing);
       expect(find.text('마지막 확인 21:30:05'), findsOneWidget);
       expect(find.byKey(const Key('connection-backend-4090')), findsOneWidget);
       expect(find.textContaining('4090 끊김'), findsOneWidget);
     });
 
-    testWidgets('gateway down: the Korean reason is in the bar', (
-      tester,
-    ) async {
-      await show(tester, {'ok': false, 'where': 'app'});
-      expect(text(tester, 'connection-gateway'), '게이트웨이 끊김 · Tailscale 확인');
-    });
+    testWidgets(
+      'gateway down: the pill says so, the banner says why and retries',
+      (tester) async {
+        var asked = 0;
+        final monitor = ConnectionMonitor(
+          clock: () => now,
+          request: (_) async {
+            asked++;
+            return jsonEncode({'ok': false, 'where': 'app'});
+          },
+        );
+        await monitor.refresh();
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Column(
+                children: [
+                  ConnectionPill(monitor: monitor),
+                  ConnectionBanner(monitor: monitor),
+                ],
+              ),
+            ),
+          ),
+        );
+        addTearDown(monitor.dispose);
+        expect(text(tester, 'connection-summary'), '게이트웨이 끊김');
+        expect(text(tester, 'connection-banner-title'), '게이트웨이에 닿지 않아요');
+        expect(
+          text(tester, 'connection-banner-why'),
+          '게이트웨이에 닿지 않음 — Tailscale 확인',
+        );
+        await tester.tap(find.byKey(const Key('connection-retry')));
+        await tester.pump();
+        expect(asked, 2);
+      },
+    );
 
     testWidgets('secretary down', (tester) async {
       await show(
@@ -266,7 +299,8 @@ void main() {
           backends: const [],
         ),
       );
-      expect(text(tester, 'connection-brain'), '브레인 끊김 · 비서 응답 없음');
+      expect(text(tester, 'connection-summary'), '브레인 끊김');
+      expect(text(tester, 'connection-banner-why'), '비서 서버 응답 없음');
     });
 
     testWidgets('models down', (tester) async {
@@ -274,10 +308,11 @@ void main() {
         tester,
         okAnswer(brain: 'down', reason: 'all_backends_down', active: ''),
       );
-      expect(text(tester, 'connection-brain'), '브레인 끊김 · 모델 모두 실패');
+      expect(text(tester, 'connection-summary'), '브레인 끊김');
+      expect(text(tester, 'connection-banner-why'), '모델 서버 모두 실패');
     });
 
-    testWidgets('tapping the bar opens the details and checks again', (
+    testWidgets('tapping the pill opens the details and checks again', (
       tester,
     ) async {
       var asked = 0;
@@ -291,7 +326,7 @@ void main() {
       await monitor.refresh();
       await tester.pumpWidget(
         MaterialApp(
-          home: Scaffold(body: ConnectionBar(monitor: monitor)),
+          home: Scaffold(body: ConnectionPill(monitor: monitor)),
         ),
       );
       await tester.tap(find.byKey(const Key('connection-bar')));

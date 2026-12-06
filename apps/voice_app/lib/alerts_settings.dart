@@ -4,6 +4,8 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import 'design.dart';
+
 const _channel = MethodChannel('baryon/voice');
 
 /// 설정 > 알림: the secretary's own notifications (no FCM). Shows whether the phone is connected and
@@ -92,9 +94,9 @@ class _AlertsSettingsState extends State<AlertsSettings>
             key: Key('fix-$what'),
             contentPadding: EdgeInsets.zero,
             dense: true,
-            leading: const Icon(
+            leading: Icon(
               Icons.warning_amber_rounded,
-              color: Colors.orange,
+              color: SlimeTone.of(context).warn,
             ),
             title: Text(label),
             trailing: TextButton(

@@ -328,6 +328,7 @@ void main() {
     (tester) async {
       await open(tester);
       await tester.enterText(find.byKey(const Key('input')), '오늘 일정 알려줘');
+      await tester.pump(); // the call button turns into send once there is text
       await tester.tap(find.byKey(const Key('send')));
       await tester.pump();
       expect(calls.where((call) => call.method == 'text').single.arguments, {
@@ -409,6 +410,8 @@ void main() {
       'prompt': 'builder@mini에게 이 작업을 보낼까요?',
     });
     expect(find.text('builder@mini에게 이 작업을 보낼까요?'), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 300)); // scrolled into view
+    expect(find.byKey(const Key('question')).hitTestable(), findsOneWidget);
     await tester.tap(find.text('아니'));
     await tester.pump();
     expect(calls.where((call) => call.method == 'text').single.arguments, {
@@ -553,6 +556,13 @@ void main() {
     await open(tester);
     await tester.tap(find.byKey(const Key('settings')));
     await tester.pumpAndSettle();
+    // Settings is a page now; 알림 is further down.
+    await tester.scrollUntilVisible(
+      find.byKey(const Key('test-alarm')),
+      200,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
     expect(find.text('연결됨 · 화면이 꺼져 있어도 울려요'), findsOneWidget);
     expect(find.byKey(const Key('fix-fullScreen')), findsOneWidget);
     expect(
@@ -574,6 +584,8 @@ void main() {
     expect(sent['alarm'], isTrue);
     expect(find.textContaining('15초 뒤에 울려요'), findsOneWidget);
 
+    await tester.ensureVisible(find.byKey(const Key('alerts')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('alerts')));
     await tester.pumpAndSettle();
     expect(calls.lastWhere((call) => call.method == 'alerts').arguments, {
@@ -846,8 +858,9 @@ void main() {
   );
 
   testWidgets(
-    'the call button floats at the top left, 56 dp, clear of the status chip, connection row and face',
+    'free mode: the call button floats at the top left, 56 dp, clear of the status chip, connection row and face',
     (tester) async {
+      SharedPreferences.setMockInitialValues({'callDock': 'free'});
       tester.view.physicalSize = const Size(1080, 2200);
       tester.view.devicePixelRatio = 2.75;
       tester.view.padding = const FakeViewPadding(
@@ -932,9 +945,10 @@ void main() {
     addTearDown(tester.view.reset);
   }
 
-  Future<void> seedHistory() async {
+  Future<void> seedHistory({bool free = true}) async {
     final at = DateTime(2026, 12, 6, 22, 40);
     SharedPreferences.setMockInitialValues({
+      if (free) 'callDock': 'free',
       'history': jsonEncode([
         {
           'me': false,
@@ -959,21 +973,19 @@ void main() {
     final face = tester.getRect(find.byKey(const Key('face')));
     final call = tester.getRect(find.byKey(const Key('call-drag')));
     final status = [
-      for (final key in [
-        'connection-bar',
-        'connection-gateway',
-        'connection-brain',
-        'settings',
-      ])
+      for (final key in ['connection-bar', 'settings'])
         (key, tester.getRect(find.byKey(Key(key)))),
     ];
+    // On a small phone with 1.4's larger chat text the oldest bubble may be scrolled away;
+    // every bubble that is laid out must still be clear.
     final bubbles = find.byKey(const Key('bubble'));
-    expect(bubbles, findsNWidgets(3));
+    expect(bubbles, findsWidgets);
+    final count = bubbles.evaluate().length;
     for (final (name, rect) in status) {
       expect(face.overlaps(rect), isFalse, reason: '$when: face over $name');
       expect(call.overlaps(rect), isFalse, reason: '$when: call over $name');
     }
-    for (var i = 0; i < 3; i++) {
+    for (var i = 0; i < count; i++) {
       final bubble = tester.getRect(bubbles.at(i));
       expect(
         face.overlaps(bubble),
@@ -996,7 +1008,7 @@ void main() {
     ('tablet', const Size(1600, 2560), 2.0),
   ]) {
     testWidgets(
-      '$name: the face and the call button cover neither the connection row nor a bubble',
+      'free mode, $name: the face and the call button cover neither the connection row nor a bubble',
       (tester) async {
         phone(tester, size, ratio);
         await seedHistory();
@@ -1019,7 +1031,7 @@ void main() {
   }
 
   testWidgets(
-    'A34: dragged up, the face and the call button stop under the connection row',
+    'free mode, A34: dragged up, the face and the call button stop under the connection row',
     (tester) async {
       phone(tester, const Size(1080, 2340), 2.625);
       await seedHistory();
@@ -1050,4 +1062,160 @@ void main() {
       );
     },
   );
+
+  group('1.4 dock (default)', () {
+    testWidgets(
+      'A34: call, hang-up, speaker, mic and keyboard sit in the bottom dock, 48 dp+, clear of each other',
+      (tester) async {
+        phone(tester, const Size(1080, 2340), 2.625);
+        await seedHistory(free: false);
+        await open(tester);
+        await tester.pump(const Duration(milliseconds: 50));
+        final screen = tester.view.physicalSize / tester.view.devicePixelRatio;
+        expect(find.byKey(const Key('call-drag')), findsNothing);
+
+        final dock = tester.getRect(find.byKey(const Key('dock')));
+        final call = tester.getRect(find.byKey(const Key('call')));
+        expect(dock.top, greaterThan(screen.height * 0.6)); // thumb zone
+        expect(call.width, greaterThanOrEqualTo(56));
+        expect(call.height, greaterThanOrEqualTo(56));
+        expect(dock.contains(call.center), isTrue);
+        expect(
+          call.overlaps(tester.getRect(find.byKey(const Key('input')))),
+          isFalse,
+        );
+        expect(
+          tester
+              .getSemantics(find.byKey(const Key('connection-bar')))
+              .rect
+              .height,
+          greaterThanOrEqualTo(48),
+        );
+
+        await tester.tap(find.byKey(const Key('call')));
+        await tester.pump();
+        await emit(tester, {'type': 'state', 'state': 'connected'});
+        await tester.pump(const Duration(milliseconds: 700));
+        expect(find.byIcon(Icons.call_end), findsOneWidget);
+        // 슬라임 is the status: large on stage with one line under it.
+        expect(find.text('듣고 있어요'), findsWidgets);
+        expect(find.byKey(const Key('status')), findsOneWidget);
+        expect(tester.getRect(find.byKey(const Key('face'))).width, 128);
+
+        final controls = [
+          find.byTooltip('스피커 켜기'),
+          find.byKey(const Key('call')),
+          find.byKey(const Key('mic-button-ring')),
+          find.byKey(const Key('keyboard')),
+        ];
+        final rects = [for (final c in controls) tester.getRect(c)];
+        final inCallDock = tester.getRect(find.byKey(const Key('dock')));
+        for (var i = 0; i < rects.length; i++) {
+          expect(rects[i].width, greaterThanOrEqualTo(48), reason: '$i');
+          expect(rects[i].height, greaterThanOrEqualTo(48), reason: '$i');
+          expect(inCallDock.contains(rects[i].center), isTrue, reason: '$i');
+          for (var j = i + 1; j < rects.length; j++) {
+            expect(rects[i].overlaps(rects[j]), isFalse, reason: '$i/$j');
+          }
+        }
+        // Hang-up is the biggest target and keeps its label.
+        expect(rects[1].width, greaterThanOrEqualTo(72));
+        expect(find.text('끊기'), findsOneWidget);
+        final face = tester.getRect(find.byKey(const Key('face')));
+        expect(face.overlaps(inCallDock), isFalse);
+        expect(
+          face.overlaps(
+            tester.getRect(find.byKey(const Key('connection-bar'))),
+          ),
+          isFalse,
+        );
+      },
+    );
+
+    testWidgets('the call button can be switched to free move in settings', (
+      tester,
+    ) async {
+      await open(tester);
+      expect(find.byKey(const Key('call-drag')), findsNothing);
+      await tester.tap(find.byKey(const Key('settings')));
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('call-dock')),
+        150,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.tap(find.text('자유 이동'));
+      await tester.pumpAndSettle();
+      expect(
+        (await SharedPreferences.getInstance()).getString('callDock'),
+        'free',
+      );
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('call-drag')), findsOneWidget);
+    });
+
+    testWidgets('clearing history asks first and can be undone', (
+      tester,
+    ) async {
+      await seedHistory(free: false);
+      await open(tester);
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(find.byKey(const Key('bubble')), findsWidgets);
+      await tester.tap(find.byKey(const Key('settings')));
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('clear-history')),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.drag(find.byType(Scrollable).first, const Offset(0, -200));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('clear-history')));
+      await tester.pumpAndSettle();
+      expect(find.text('대화 내역을 지울까요?'), findsOneWidget);
+      await tester.tap(find.text('취소'));
+      await tester.pumpAndSettle();
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('bubble')), findsNWidgets(3)); // kept
+
+      await tester.tap(find.byKey(const Key('settings')));
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('clear-history')),
+        200,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.drag(find.byType(Scrollable).first, const Offset(0, -200));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('clear-history')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('clear-history-confirm')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('bubble')), findsNothing);
+      expect(find.byKey(const Key('welcome')), findsOneWidget);
+      await tester.tap(find.text('되돌리기'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('bubble')), findsNWidgets(3));
+    });
+
+    testWidgets('the system text size is respected and capped at 200%', (
+      tester,
+    ) async {
+      phone(tester, const Size(1080, 2340), 2.625);
+      tester.platformDispatcher.textScaleFactorTestValue = 3.0;
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await seedHistory(free: false);
+      await open(tester);
+      await tester.pump(const Duration(milliseconds: 50));
+      final context = tester.element(find.byKey(const Key('dock')));
+      expect(MediaQuery.textScalerOf(context).scale(10), closeTo(20, 0.01));
+      await tester.tap(find.byKey(const Key('call')));
+      await tester.pump();
+      await emit(tester, {'type': 'state', 'state': 'connected'});
+      await tester.pump(const Duration(milliseconds: 700));
+      expect(tester.takeException(), isNull); // no overflow at 200%
+    });
+  });
 }

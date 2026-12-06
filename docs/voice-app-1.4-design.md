@@ -81,3 +81,21 @@ The README, `docs/voice-app.md` and `docs/voice-app-design.md` rules are updated
 1. **The drag-anywhere call button:** should the default be the fixed bottom dock (recommended, with "자유 이동" as an option), or should the draggable button stay the default?
 2. **Pretendard bundled (+2–3 MB APK) or the system font (Noto Sans KR, 0 MB)?** I recommend bundling Pretendard.
 3. **The face:** should the shader be redrawn as the blue headset slime from the icon (recommended), or should the navy mask face stay?
+
+## Phase 2 as built (1.4.0+7)
+
+The owner approved all three recommendations: the fixed bottom dock with 자유 이동 as an option, bundled Pretendard, and the face redrawn as the blue headset slime. They also said "화려하지만 심플하게": rich in motion, colour and the slime, but few elements on each screen.
+
+- `lib/design.dart`: tokens (spacing, corners, motion), `SlimeTone` state colours, the palettes (now with 시스템), and the theme builder with the Korean type scale.
+- `lib/face.dart`: the slime is painted in Dart (`SlimePainter`) instead of the GLSL shader, so it looks the same in tests and on the phone. Moods animate between poses (600 ms) and stop with reduced motion.
+- The call screen: 슬라임 on stage with one state line, the bottom dock, the connection pill and banner, a welcome with example chips, and a question card that scrolls into view.
+- Settings is a page; 사용법 (`lib/help_page.dart`) explains the slime, examples, the call controls and fixes.
+- Pretendard 1.309 Regular and Bold (unmodified, `assets/fonts/`, licence in `Pretendard-OFL.txt`). The APK grows by about 3 MB.
+- Shortcuts kept from the proposal: the 3-step first-run intro and the board's "답이 필요해요" hero card were left out to keep the screens simple; the board keeps its layout and takes the new fonts and colours.
+- Goldens: `test/goldens/` at A34 size (411×891) in dark and light, a 800×1280 tablet, and 200% text. They use a 3% tolerance, because fonts rasterise slightly differently on macOS and Linux CI.
+
+### Screens as built (Galaxy A34, 411×891 dp)
+
+![after dark](images/voice-app-1.4/after-dark.png)
+![after light](images/voice-app-1.4/after-light.png)
+![board, help and 200% text](images/voice-app-1.4/after-more.png)
