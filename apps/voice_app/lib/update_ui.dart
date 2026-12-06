@@ -45,7 +45,8 @@ Future<void> checkForUpdate(BuildContext context, {bool manual = false}) async {
 String _short(Object error) => switch (error) {
   ManifestError(:final message) => '목록 형식 오류 ($message)',
   IntegrityError() => '받은 파일이 목록과 달라 설치하지 않았어요',
-  SocketException() || HttpException() => '서버에 연결할 수 없어요',
+  HttpException(:final message) => '업데이트 파일을 받지 못했어요 ($message)',
+  SocketException() => '서버에 연결할 수 없어요',
   _ => error.toString(),
 };
 
