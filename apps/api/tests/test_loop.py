@@ -254,16 +254,16 @@ def test_a_failed_chunk_keeps_the_cursor_and_is_read_again(tmp_path, caplog) -> 
         chunk = chunk_of(messages)
         calls.append(chunk)
         if chunk in down:
-            raise ConnectionError("backend refused\nthe connection")
+            raise ValueError("model answered\nwithout JSON")
         return term_reply(chunk)
 
     run, progress = round_client(tmp_path, complete, {"a": 4})
     with caplog.at_level("WARNING", logger="baryon.loop_api"):
         first = run(chunks_per_document=4)
     assert calls == ["a-용어0", "a-용어1"]  # stops at the failed chunk instead of skipping it
-    assert first["errors"] == 1 and first["last_error"] == "ConnectionError: backend refused the connection"
+    assert first["errors"] == 1 and first["last_error"] == "ValueError: model answered without JSON"
     assert progress()["a"]["next"] == 1 and progress()["a"]["attempts"] == {"1": 1} and not progress()["a"]["done"]
-    assert "ConnectionError" in caplog.text and "데모상사" not in caplog.text  # logged, without the document text
+    assert "ValueError" in caplog.text and "데모상사" not in caplog.text  # logged, without the document text
 
     down.clear()
     second = run(chunks_per_document=4)
@@ -301,7 +301,55 @@ def test_a_round_stops_early_when_the_model_backend_is_down(tmp_path) -> None:
     run, progress = round_client(tmp_path, complete, {"a": 2, "b": 2, "c": 2, "d": 2})
     for _ in range(5):  # an outage longer than the attempt cap gives nothing up
         summary = run(chunks_per_document=2)
-        assert summary["stopped_early"] == "model_unavailable" and summary["errors"] == 2
+        assert summary["stopped_early"] == "model_unavailable" and summary["errors"] == 1
         assert summary["last_error"] == "TimeoutError: all backends unavailable"
-    assert len(calls) == 10  # two calls per round, not one per document
+    assert len(calls) == 5  # one call per round, not one per document
     assert all(state["next"] == 0 and "failed" not in state and "attempts" not in state for state in progress().values())
+
+
+def gateway_error(status: int):
+    import httpx
+
+    request = httpx.Request("POST", "http://model-gateway.invalid/v1/chat/completions")
+    return httpx.HTTPStatusError(f"Server error '{status}'", request=request, response=httpx.Response(status, request=request))
+
+
+def test_a_single_gateway_502_with_one_waiting_document_is_not_a_chunk_attempt(tmp_path) -> None:
+    from baryon.loop_api import MAX_CHUNK_ATTEMPTS
+
+    async def complete(messages):
+        raise gateway_error(502)
+
+    run, progress = round_client(tmp_path, complete, {"a": 3})
+    for _ in range(MAX_CHUNK_ATTEMPTS + 2):  # hourly rounds through an outage
+        summary = run(chunks_per_document=3)
+        assert summary["errors"] == 1 and summary["stopped_early"] == "model_unavailable"
+        assert summary["last_error"].startswith("HTTPStatusError: Server error '502'") and "chunks_failed" not in summary
+    assert progress()["a"]["next"] == 0 and "attempts" not in progress()["a"] and "failed" not in progress()["a"]
+
+
+def test_a_parse_error_on_an_answered_call_counts_as_an_attempt(tmp_path) -> None:
+    async def complete(messages):
+        raise KeyError("choices")  # a 200 whose body is not a chat completion
+
+    run, progress = round_client(tmp_path, complete, {"a": 3})
+    summary = run(chunks_per_document=3)
+    assert "stopped_early" not in summary and summary["last_error"] == "KeyError: 'choices'"
+    assert progress()["a"]["attempts"] == {"0": 1} and progress()["a"]["next"] == 0
+
+
+def test_model_failures_are_classified_by_their_error() -> None:
+    import json as json_module
+
+    import httpx
+
+    from baryon.loop_api import model_unavailable
+
+    request = httpx.Request("POST", "http://model-gateway.invalid/v1/chat/completions")
+    for error in (gateway_error(502), gateway_error(503), gateway_error(429), httpx.ConnectError("refused", request=request),
+                  httpx.ReadError("reset", request=request), httpx.ReadTimeout("slow", request=request), TimeoutError(),
+                  ConnectionRefusedError()):
+        assert model_unavailable(error), error
+    for error in (gateway_error(400), gateway_error(422), ValueError("no JSON"), KeyError("choices"),
+                  json_module.JSONDecodeError("bad", "x", 0)):
+        assert not model_unavailable(error), error
