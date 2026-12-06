@@ -123,3 +123,48 @@ def test_http_status_requires_the_key_and_never_returns_urls_or_keys(monkeypatch
     text = json.dumps(body)
     for secret in ("b300-host", "http", "b300-secret-key", "sk-or-secret", "openrouter.ai"):
         assert secret not in text
+
+
+def test_tiers_mode_reports_the_chatgpt_tier_and_which_tier_answered(monkeypatch) -> None:
+    monkeypatch.setattr(server, "API_KEY", KEY)
+    monkeypatch.setattr(server, "BRAIN_MODE", "tiers")
+    for name in ("SECRETARY_B300_URL", "SECRETARY_4090_URL", "SECRETARY_USE_OPENROUTER"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("SECRETARY_CHATGPT_URL", "http://bridge-host:8030/v1")
+    monkeypatch.setenv("SECRETARY_CHATGPT_KEY", "bridge-secret")
+    monkeypatch.setenv("SECRETARY_B300_URL", "http://b300-host:8021/v1")
+    monkeypatch.setenv("SECRETARY_B300_MODEL", "baryon-ax-qwen")
+
+    async def fake_connect(backend: Backend, timeout: float = 1.5) -> int | None:
+        return 3 if backend.name == "chatgpt" else None
+    monkeypatch.setattr(status, "connect_ms", fake_connect)
+
+    class Answered:
+        last_tier = "chatgpt"
+
+    session = new_session([])
+    session._client = Answered()
+    status.record_turn(getattr(session._client, "last_tier", "") or session.backend_name, True, 2900)
+    with TestClient(server.app) as client:
+        body = client.get("/v1/status", headers={"Authorization": f"Bearer {KEY}"}).json()
+    assert [b["name"] for b in body["backends"]][:2] == ["chatgpt", "b300"]
+    assert body["brain"]["active"] == "chatgpt" and body["brain"]["state"] == "ok"
+    assert body["last_turn"]["backend"] == "chatgpt"
+    assert "bridge" not in json.dumps(body) and "secret" not in json.dumps(body)
+
+
+def test_tier_client_remembers_the_tier_that_answered() -> None:
+    from secretary.llm_tiers import TierAnswer
+    from secretary.tier_brain import TierClient
+
+    class Chain:
+        async def complete(self, messages, max_tokens=None):
+            return TierAnswer("네", "b300", "m", 0.1, [])
+
+    async def run() -> None:
+        client = TierClient({"system": ""}, Chain())
+        await client.query("안녕")
+        async for _ in client.receive_response():
+            pass
+        assert client.last_tier == "b300"
+    asyncio.run(run())

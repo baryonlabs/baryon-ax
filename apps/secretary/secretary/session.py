@@ -402,7 +402,9 @@ class Session:
                     logger.exception("turn failed session=%s backend=%s", self.id, self.backend_name)
                     outcome["error"] = outcome["error"] or f"{type(error).__name__}: {error}"
                 if not outcome["error"]:
-                    status.record_turn(self.backend_name, True, first_response_ms)
+                    # In tiers mode (tier_brain.py) the client knows which tier answered.
+                    status.record_turn(getattr(self._client, "last_tier", "") or self.backend_name, True,
+                                       first_response_ms)
                     break
                 if self._interrupted:  # the caller cut the turn short: not a model failure
                     self.emit({"type": "done", "cost_usd": None, "ms": int((time.perf_counter() - started) * 1000)})

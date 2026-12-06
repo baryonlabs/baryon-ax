@@ -58,7 +58,8 @@ from . import logs
 from .capabilities import capability_schema
 from .execution_broker import ExecutionBroker, Operation
 from .execution_routes import make_router
-from .backends import backends_from_env
+from .backends import Backend, backends_from_env
+from .llm_tiers import tiers_from_env
 from .goals import Goal, GoalManager
 from .notify import Notifier, public
 from .profile import Profile
@@ -259,7 +260,11 @@ async def read_status(authorization: str | None = Header(None)) -> dict:
     """Whether the brain can answer: each model backend up or down with its connect time, the one a new call
     starts on, and the last turn's outcome. Names and numbers only; no URL, host or key (status.py)."""
     require_key(authorization)
-    return await brain_status.report(backends_from_env(), MODEL)
+    if BRAIN_MODE == "tiers":  # ChatGPT -> B300 -> 4090 -> OpenRouter (llm_tiers.py); probed the same way
+        probed = [Backend(tier.name, tier.url, tier.model) for tier in tiers_from_env()]
+    else:
+        probed = backends_from_env()
+    return await brain_status.report(probed, MODEL)
 
 
 @app.get("/v1/board")
