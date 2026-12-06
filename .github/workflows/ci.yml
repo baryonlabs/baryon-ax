@@ -146,6 +146,15 @@ jobs:
       - run: flutter pub get
       - run: flutter analyze --no-pub
       - run: flutter test
+      # Goldens are checked strictly here (Linux is the reference). When one fails, the rendered
+      # images are kept so the reference can be refreshed from them after looking at the diff.
+      - name: Keep golden failures
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: voice-app-golden-failures
+          path: apps/voice_app/test/goldens/failures/
+          retention-days: 7
 
   locks:
     name: lockfile check

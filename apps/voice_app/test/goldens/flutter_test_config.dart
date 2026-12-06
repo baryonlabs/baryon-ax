@@ -5,10 +5,12 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-/// Goldens are made on one machine and checked on CI (Linux). Text anti-aliasing differs a
-/// little between platforms, so a small share of differing pixels is allowed; a layout or
-/// colour change moves far more than that.
-const _tolerance = 0.03;
+/// The reference goldens are rendered on Linux, as in CI, and checked there almost exactly.
+/// Other platforms anti-alias text differently (about 3–5% of pixels on these screens), so off
+/// Linux only a layout-level check is made: a moved or recoloured block still fails it.
+/// To refresh: run CI, download the `voice-app-golden-failures` artifact, look at the diffs,
+/// and copy the `*_testImage.png` files over the goldens.
+final _tolerance = Platform.isLinux ? 0.005 : 0.10;
 
 Future<void> testExecutable(FutureOr<void> Function() testMain) async {
   await loadAppFonts();
