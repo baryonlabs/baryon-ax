@@ -220,6 +220,40 @@ sent to the Claude model to be summarized.
 
 Mail, calendar and drive also come from the Claude account's connectors when they are enabled there.
 
+## Model tiers and the ChatGPT-account bridge
+
+`secretary/llm_tiers.py` asks OpenAI-compatible chat endpoints in a fixed order and falls through
+on an error, an empty answer or a timeout:
+
+| Tier | Where | Environment | Default timeout |
+| --- | --- | --- | --- |
+| ⓪ chatgpt | ChatGPT account on the Mac mini, via `apps/secretary/bridge/chatgpt_bridge.py` | `SECRETARY_CHATGPT_URL`, `_MODEL`, `_KEY`, `_TIMEOUT` | 15 s |
+| ① b300 | vLLM on the B300 | `SECRETARY_B300_URL`, `_MODEL`, `_KEY`, `_TIMEOUT` | 20 s |
+| ② 4090 | Ollama on the 4090 box | `SECRETARY_4090_URL`, `_MODEL`, `_KEY`, `_TIMEOUT` | 20 s |
+| ③ openrouter | last resort, paid | `SECRETARY_USE_OPENROUTER=1`, `OPENROUTER_API_KEY`, `SECRETARY_OPENROUTER_MODEL`, `_TIMEOUT` | 30 s |
+
+A tier is used only when it is configured. A tier that failed is skipped for
+`SECRETARY_TIER_COOLDOWN` seconds (default 60), so a dead box does not add its timeout to every
+spoken turn. The module answers text only; the default conversation still runs on the Claude Agent
+SDK, and how the tiers are wired into a conversation is a separate decision.
+
+The bridge runs on the machine where `codex login` was done with the ChatGPT account. Each request
+runs one `codex exec` in an empty temporary directory: read-only sandbox, no user config, the prompt
+on stdin, and the agent features (shell, browser, computer use, plugins, apps, hooks) turned off, so
+the model can only answer in text. It binds only `BRIDGE_HOST` (the tailnet address; `0.0.0.0` is
+refused), needs `Authorization: Bearer $BRIDGE_API_KEY` on everything except `/health`, never reads
+Codex's credential files, and does not log text unless `BRIDGE_LOG_TEXT=1`. Busy (more than
+`BRIDGE_MAX_PARALLEL` runs) returns 429 and an expired login returns 502, so the secretary falls
+through to the next tier. Setup: `bridge/run_chatgpt_bridge.sh` and
+`bridge/ai.baryon.chatgpt-bridge.plist.example`. Only Python's standard library is needed.
+
+Limits and terms: calls through the bridge count against the ChatGPT plan's Codex usage limits
+(a five-hour window plus weekly limits, shared with Codex and ChatGPT Work), and each spoken turn is
+one Codex task. When the limit is reached the bridge fails and the secretary falls through. OpenAI
+recommends API keys for automation in shared environments, and a personal ChatGPT plan is meant
+for its owner, so use the bridge only for the account owner's own secretary, never as a shared
+endpoint for other people.
+
 ## Measured
 
 The setup was sonnet with dureclaw and baryon-todo, on an Apple M-series workstation.
