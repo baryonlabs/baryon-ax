@@ -321,3 +321,22 @@ def test_the_understand_arm_skips_other_bots_and_keeps_their_claims_unverified()
     assert [c["label"] for c in prediction["ontology_change"]["contested"]] == ["환불 승인"]
     assert {c["status"] for c in prediction["claims"] if "song" in c["statement"]} == {"needs_verification"}
     assert len(prediction["questions"]) == 1 and "환불" in prediction["questions"][0]["text"]
+
+
+def test_shadow_marks_are_scored_as_agreement_per_decision(tmp_path) -> None:
+    """S7: the owner marks shadow-mode records right or wrong (examples/slack-bot shadow_review.py); the latest mark
+    per record counts."""
+    marks = tmp_path / "shadow-marks.jsonl"
+    rows = [
+        {"record_id": "r1", "verdict": "wrong", "decision": "reply", "thread": "CTEST:1.0", "expected": "silent"},
+        {"record_id": "r1", "verdict": "right", "decision": "reply", "thread": "CTEST:1.0"},  # changed mind
+        {"record_id": "r2", "verdict": "wrong", "decision": "reply", "thread": "CTEST:1.0", "expected": "silent"},
+        {"record_id": "r3", "verdict": "right", "decision": "link_question", "thread": "CTEST:2.0"},
+        {"record_id": "r4", "verdict": "maybe", "decision": "merge", "thread": "CTEST:3.0"},  # not a verdict
+    ]
+    marks.write_text("\n".join(json.dumps(row) for row in rows) + "\nnot json\n", encoding="utf-8")
+    result = te.shadow_agreement(te.read_shadow_marks(marks))
+    assert (result["marked"], result["right"], result["agreement"], result["threads"]) == (3, 2, 0.667, 2)
+    assert result["by_decision"]["reply"] == {"marked": 2, "right": 1, "agreement": 0.5, "expected_instead": {"silent": 1}}
+    assert result["by_decision"]["link_question"]["agreement"] == 1.0
+    assert te.shadow_agreement([])["agreement"] is None

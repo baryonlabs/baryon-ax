@@ -37,3 +37,14 @@ def test_ledger_prevents_repeat_after_card_or_loop_answer() -> None:
     link_questions.record(data, source, question, "answered")
     result = link_questions.select(source, {"contested": [{"label": "승인", "evidence_ts": ["3"]}], "refined": [], "stubs": []}, data)
     assert result["question"] is None and result["reason"] == "already_answered"
+
+
+def test_thread_key_of_a_loop_action_and_what_holds_it_back() -> None:
+    assert link_questions.thread_key_of_ref("slack:CTEST:1700000000.000001") == "CTEST:1700000000.000001"
+    assert link_questions.thread_key_of_ref("web:abc") == "" and link_questions.thread_key_of_ref("") == ""
+    data: dict = {}
+    action = {"source_ref": "slack:CTEST:1700000000.000001"}
+    assert link_questions.held_back(data, action) is None
+    for status, held in (("asked", True), ("answered", True), ("expired", False)):
+        link_questions.record(data, reading(), {"text": "확인", "subject": "승인", "asked_to": {"id": "UOWNER"}}, status)
+        assert (link_questions.held_back(data, action) is not None) is held

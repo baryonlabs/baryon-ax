@@ -133,3 +133,20 @@ def record(data: dict, reading: dict, question: dict, status: str) -> dict:
            "subject": question.get("subject", "")}
     ledger[key] = row
     return row
+
+
+HOLDS_LOOP = {"asked", "answered"}
+
+
+def thread_key_of_ref(ref: str) -> str:
+    """``slack:C1:1712.33`` (a loop action's ``source_ref``) → the ledger key ``C1:1712.33``; "" for other sources."""
+    parts = str(ref or "").split(":")
+    return f"{parts[1]}:{parts[2]}" if len(parts) == 3 and parts[0] == "slack" and parts[1] and parts[2] else ""
+
+
+def held_back(data: dict, action: dict) -> dict | None:
+    """The ledger row that keeps a loop question about this action's thread from being asked: the thread already
+    has a question out (a confirmation card or a link question) or one that was answered. None when it may be asked."""
+    key = thread_key_of_ref((action or {}).get("source_ref", ""))
+    row = (data.get("link_question_ledger") or {}).get(key) if key else None
+    return row if row and row.get("status") in HOLDS_LOOP else None
