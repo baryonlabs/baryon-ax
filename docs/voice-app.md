@@ -111,6 +111,92 @@ traffic is already encrypted by WireGuard. Release builds keep `wss://` everywhe
 (`python3 -m http.server --bind <tailnet-ip>`) and open it in the phone's browser; it updates the installed app
 in place when both are signed with the same debug key.
 
+## Updates in the app
+
+슬라임 can offer its own new versions. It never installs anything by itself: it checks, downloads,
+verifies, and then hands the file to Android's package installer, where the person confirms.
+
+**What happens**
+
+1. At start, and from 설정 → **업데이트 확인**, the app reads the update manifest and compares its
+   `versionCode` with the installed one.
+2. If it is newer, a dialog shows the release notes and size with **업데이트**, **나중에** and
+   **이 버전 건너뛰기**. A skipped version is offered again only by the settings button or when a newer
+   one appears.
+3. If the installed build is below `minSupportedVersionCode`, the dialog has only **업데이트** and
+   cannot be dismissed. It comes back at every start until the app is updated.
+4. On **업데이트** the APK is downloaded to the app's cache and checked: exact size and SHA-256 from the
+   manifest (Dart, `lib/update.dart`), then the same package name, the `versionCode` the manifest named,
+   newer than the installed app, and the same signing certificate as the installed app
+   (`AppUpdate.kt`). Any mismatch deletes the file and installs nothing.
+5. The first time, Android asks to allow installs from 슬라임 (설정 → 이 출처 허용). After that, tap
+   **업데이트** again; the verified file is reused. Android's installer then asks to confirm.
+6. If the manifest has `pageUrl` and no `apkUrl`, **업데이트** opens that page in the browser instead
+   (a store listing or a distribution page).
+
+**Manifest** (`update.json`, next to the APK):
+
+```json
+{
+  "versionName": "1.2.0",
+  "versionCode": 3,
+  "minSupportedVersionCode": 2,
+  "apkUrl": "slime-1.2.0-3.apk",
+  "sha256": "<64 hex characters>",
+  "size": 159839890,
+  "releaseNotes": "무엇이 바뀌었는지",
+  "publishedAt": "2026-12-06T09:00:00Z",
+  "pageUrl": "https://… (optional)"
+}
+```
+
+`apkUrl` may be relative to the manifest. The manifest URL is set at build time and is never written in
+the repository: `flutter build apk --dart-define=UPDATE_MANIFEST_URL=<base-url>/update.json`. A build
+without it hides the update feature. Release builds can fetch only `https://`; debug builds may also use
+`http://` on the tailnet.
+
+**Making a release**
+
+```bash
+# 1. bump apps/voice_app/pubspec.yaml: version: 1.2.0+3 (the number after + must grow)
+# 2. build, hash and write the manifest into dist/voice-app/ (not committed)
+VOICE_DEFAULT_SERVER="ws://<gateway-tailnet-ip>:9093/v1/voice/call" \
+python3 scripts/release_voice_app.py --base-url "<base-url>" \
+  --notes "무엇이 바뀌었는지" --min-code 2
+# 3. upload the APK, then update.json, to <base-url>/ (the script prints both URLs)
+```
+
+Use the same `--base-url` for every release: it is built into the app. The phone's first
+update-capable build is installed by hand (`adb install -r`, or the browser); later ones update in the app.
+
+**Signing (decide before the first release)**
+
+Android installs an update only when it is signed with the same key as the installed app, and the app
+checks that too. Today every build is a debug build signed with the building machine's
+`~/.android/debug.keystore`.
+
+| Option | What it takes | Trade-offs |
+| --- | --- | --- |
+| Keep the debug key, internal use | Always build on the same machine, or copy that machine's `debug.keystore` to the other one. Nothing else changes. | Works today, and tailnet `ws://` keeps working (debug network policy). The debug key is a well-known, unprotected key, debug builds are slower and larger (~160 MB), and Play will not accept them. Fine for one owner's phones. |
+| Release keystore kept off the repository | Create a keystore, keep it and its passwords in a password manager or the build machine's keychain, read them from `key.properties` (git-ignored) in `build.gradle.kts`. Release builds also need a network path: either a `wss://` gateway with a real certificate, or a release network-security config that allows the tailnet gateway's `ws://`. | Smaller, faster app, a key you control. Losing the key means users must uninstall and reinstall. Moving from the debug key to it is one manual reinstall (settings and history on the phone are lost unless re-provisioned). |
+| Play Console internal testing | A developer account, an upload key (Play App Signing), up to 100 testers by e-mail. Point the manifest's `pageUrl` at the Play listing or drop the in-app APK path. | Play handles updates and signing; no hosting. Play policy forbids an app from Google Play updating itself any other way, so a Play build must ship without the APK path and `REQUEST_INSTALL_PACKAGES` (only `pageUrl`, or no manifest). Sensitive permissions (own calls, full-screen intent, special-use foreground service) need declarations in the Play Console. |
+| Firebase App Distribution | A Firebase project, testers invited by e-mail, the App Tester app on the phone. | Easy tester management and release notes, no own hosting. Google account and an extra app on the phone; the in-app check would only open the tester page. |
+
+Recommendation: keep the debug key on one build machine for now (no secret enters the repository and
+nothing breaks), and move to a release keystore once there is a `wss://` gateway or more than a few
+phones. Choose Play only if the app is going to people outside the company.
+
+**Where to host `update.json` and the APK**
+
+| Option | Reach | Trade-offs |
+| --- | --- | --- |
+| An always-on Mac or server on the tailnet, `python3 -m http.server --bind <tailnet-ip>` or `tailscale serve` | Phones with Tailscale on | Private, no account, no cost. A phone on mobile data with Tailscale off cannot see updates (or reach the gateway either). Plain `http` works only for debug builds; `tailscale serve` gives `https` only with MagicDNS certificates, which a headscale tailnet does not provide by default. |
+| GitHub Releases of a private repository | Anyone with the link and a token | Versioned and durable, but private release assets need an authenticated request; the app does not carry a token, so this suits manual downloads more than in-app updates. A public repository works without a token but makes the APK public. |
+| Cloudflare R2 (or S3) bucket with a public or custom-domain URL, or a signed URL per release | Anywhere | `https`, cheap, works on mobile data without Tailscale. The APK is reachable by whoever knows the URL; use an unguessable path, and remember the APK holds no tokens or server addresses beyond the default server. Needs an account and an upload credential kept off the repository. |
+
+Recommendation: start on the tailnet host the gateway already runs on (nothing new to expose; updates
+arrive whenever Tailscale is on). Move to an `https` bucket when phones need updates without Tailscale.
+
 ## App icon
 
 The launcher icon is generated with [flutter_launcher_icons](https://pub.dev/packages/flutter_launcher_icons)
