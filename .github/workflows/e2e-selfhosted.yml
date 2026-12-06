@@ -23,6 +23,9 @@ concurrency:
 
 jobs:
   e2e:
+    # Keep this true even if a future edit adds a pull_request trigger: public
+    # fork contributions must never execute on the self-hosted Mac mini.
+    if: github.event_name != 'pull_request' && github.event_name != 'pull_request_target'
     runs-on: [self-hosted, macOS, ARM64, baryon-e2e]
     timeout-minutes: 75
     env:
