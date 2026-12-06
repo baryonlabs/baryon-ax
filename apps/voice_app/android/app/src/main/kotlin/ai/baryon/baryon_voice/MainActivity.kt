@@ -33,6 +33,7 @@ class MainActivity : FlutterActivity() {
         publishShortcuts()
         Alerts.channels(this)
         NotifyService.startIfWanted(applicationContext)
+        if (savedInstanceState == null) AppUpdate.clean(applicationContext)
         callIfAsked(intent)
         askIfDebug(intent)
     }
@@ -182,6 +183,14 @@ class MainActivity : FlutterActivity() {
                     result.success(true)
                 }
                 "pinShortcut" -> result.success(pinShortcut())
+                "appInfo" -> result.success(AppUpdate.info(applicationContext))
+                "updateDir" -> result.success(AppUpdate.dir(applicationContext).path)
+                "installApk" -> {
+                    val path = call.argument<String>("path").orEmpty()
+                    val code = call.argument<Number>("versionCode")?.toLong() ?: 0L
+                    result.success(AppUpdate.install(this, path, code))
+                }
+                "openUrl" -> result.success(AppUpdate.openUrl(this, call.argument<String>("url").orEmpty()))
                 "alertsState" -> result.success(alertsState())
                 "alerts" -> {
                     val on = call.argument<Boolean>("on") == true

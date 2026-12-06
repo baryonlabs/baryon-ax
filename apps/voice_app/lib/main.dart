@@ -13,6 +13,7 @@ import 'board.dart';
 import 'cards.dart';
 import 'face.dart';
 import 'secretary_page.dart';
+import 'update_ui.dart';
 
 /// 슬라임 (the Baryon voice app): talk to your voice secretary hands-free, or type to it.
 ///
@@ -529,6 +530,9 @@ class _CallScreenState extends State<CallScreen> {
     });
     loadConfig();
     checkRecording();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) checkForUpdate(context);
+    });
     widget.outbox?.addListener(takeOutbox);
   }
 
@@ -1287,6 +1291,17 @@ class _CallScreenState extends State<CallScreen> {
                     openServerSettings();
                   },
                 ),
+                if (updatesEnabled)
+                  ListTile(
+                    key: const Key('check-update'),
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.system_update_outlined),
+                    title: const Text('업데이트 확인'),
+                    onTap: () {
+                      Navigator.pop(context);
+                      checkForUpdate(this.context, manual: true);
+                    },
+                  ),
               ],
             ),
           );
