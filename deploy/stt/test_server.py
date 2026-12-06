@@ -92,7 +92,17 @@ def test_catalog_reports_install_state(api, tmp_path) -> None:
     states = {m["id"]: m["status"] for m in data["data"]}
     assert states["sensevoice-ko"] == "installed" and states["whisper-turbo"] == "available"
     turbo = next(m for m in data["data"] if m["id"] == "whisper-turbo")
-    assert "recommended" in turbo["badges"] and "ko" in turbo["languages"]
+    assert "ko" in turbo["languages"]
+    sense = next(m for m in data["data"] if m["id"] == "sensevoice-ko")
+    assert "recommended" in sense["badges"]
+    # measured quality, size and speed for the app's "전사 방식" picker (bench/bench.py)
+    assert turbo["quality"]["label"] == "높음" and 0 < turbo["quality"]["cer_clean"] < 0.1
+    assert sense["speed"]["label"] == "빠름" and sense["speed"]["sec_per_10s"] < turbo["speed"]["sec_per_10s"]
+    assert sense["disk_mb"] < turbo["disk_mb"] and sense["memory_mb"] > 0 and 0 <= sense["phantom"]["rate"] <= 1
+    assert sense["quality"]["basis"]
+    parakeet = next(m for m in data["data"] if m["id"] == "parakeet-tdt-v3")
+    assert parakeet["quality"]["label"] == "한국어 미지원" and "cer_clean" not in parakeet["quality"]
+    assert "quality" not in next(m for m in data["data"] if m["task"] == "tts")
     parakeet = next(m for m in data["data"] if m["id"] == "parakeet-tdt-v3")
     assert "ko" not in parakeet["languages"]  # no Korean: never recommend it for Korean users
 

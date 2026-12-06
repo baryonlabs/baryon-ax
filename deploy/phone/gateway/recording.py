@@ -7,7 +7,8 @@ are dropped. The result keeps a time stamp per piece: "[03:12] …".
 
 Upload protocol (WebSocket /v1/voice/upload, the same device token as calls):
 
-    app -> {"type": "recording", "rate": 16000}     then PCM16 mono chunks (binary), then {"type": "end"}
+    app -> {"type": "recording", "rate": 16000, "model"?}   then PCM16 mono chunks (binary), then {"type": "end"}
+           ("model": the app's "전사 방식"; absent or unknown means the gateway default)
     gateway -> {"type": "received", "seconds"}        all audio is in
                {"type": "progress", "done", "total"}   while transcribing
                {"type": "transcript", "text", "seconds", "pieces"}
@@ -35,6 +36,7 @@ FRAME = 0.03
 SILENT_RMS = 0.003
 SILENT_PEAK = 0.05
 MAX_PARALLEL = 2
+MODEL_ID = re.compile(r"[a-z0-9][a-z0-9._-]{0,47}")
 
 Transcribe = Callable[[np.ndarray, int], Awaitable[str]]
 
@@ -96,7 +98,7 @@ async def receive_upload(websocket: Any, transcribe: Transcribe, phantom: re.Pat
     async def send(event: dict) -> None:
         await websocket.send(json.dumps(event, ensure_ascii=False))
 
-    rate, chunks, size, started = RATE, [], 0, False
+    rate, chunks, size, started, model = RATE, [], 0, False, ""
     async for message in websocket:
         if isinstance(message, bytes):
             if not started:
@@ -116,6 +118,7 @@ async def receive_upload(websocket: Any, transcribe: Transcribe, phantom: re.Pat
             if rate not in (8000, 16000, 22050, 24000, 32000, 44100, 48000):
                 await send({"type": "error", "message": "지원하지 않는 샘플레이트예요."})
                 return
+            model = str(command.get("model") or "")
             started = True
         elif command.get("type") == "end" and started:
             break
@@ -132,6 +135,11 @@ async def receive_upload(websocket: Any, transcribe: Transcribe, phantom: re.Pat
     async def progress(done: int, total: int) -> None:
         await send({"type": "progress", "done": done, "total": total})
 
-    text, count = await transcribe_recording(samples, transcribe, phantom, progress)
+    async def hear(piece: np.ndarray, piece_rate: int) -> str:
+        if MODEL_ID.fullmatch(model):  # the app's "전사 방식"
+            return await transcribe(piece, piece_rate, model=model)
+        return await transcribe(piece, piece_rate)
+
+    text, count = await transcribe_recording(samples, hear, phantom, progress)
     logger.info("recording of %.0fs transcribed: %d pieces with speech, %d chars", seconds, count, len(text))
     await send({"type": "transcript", "text": text, "seconds": round(seconds, 1), "pieces": count})

@@ -42,7 +42,7 @@ from fastapi import FastAPI, File, Form, Header, HTTPException, Response, Upload
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
-from catalog import CATALOG, DEFAULT_MODEL, DEFAULT_TTS_MODEL, ModelSpec
+from catalog import CATALOG, DEFAULT_MODEL, DEFAULT_TTS_MODEL, ModelSpec, measured
 
 logger = logging.getLogger("baryon-stt")
 logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
@@ -138,6 +138,7 @@ def describe(spec: ModelSpec) -> dict:
         "id": spec.id, "name": spec.name, "task": spec.task, "size_mb": spec.size_mb, "languages": list(spec.languages),
         "badges": list(spec.badges), "license": spec.license, "notes": spec.notes,
         "status": status, "progress": state.get("progress"), "error": state.get("error") or None,
+        **(measured(spec) if spec.task == "stt" else {}),  # quality, speed, memory_mb, disk_mb (bench/)
     }
 
 

@@ -14,6 +14,7 @@ import 'cards.dart';
 import 'face.dart';
 import 'mic_activity.dart';
 import 'secretary_page.dart';
+import 'stt_models.dart';
 import 'update_ui.dart';
 
 /// 슬라임 (the Baryon voice app): talk to your voice secretary hands-free, or type to it.
@@ -65,6 +66,7 @@ class ViewPrefs {
     this.voice = 0,
     this.speed = 1.05,
     this.filter = 'strict',
+    this.sttModel = '',
     this.keepAwake = true,
     this.haptics = true,
     this.showSteps = true,
@@ -78,6 +80,8 @@ class ViewPrefs {
   final int voice;
   final double speed;
   final String filter; // strict: only my voice, normal: any clear voice, off
+  final String
+  sttModel; // 전사 방식: speech-to-text model id, '' = the server's default
   final bool keepAwake;
   final bool haptics;
   final bool showSteps;
@@ -96,6 +100,7 @@ class ViewPrefs {
     int? voice,
     double? speed,
     String? filter,
+    String? sttModel,
     bool? keepAwake,
     bool? haptics,
     bool? showSteps,
@@ -108,6 +113,7 @@ class ViewPrefs {
     voice: voice ?? this.voice,
     speed: speed ?? this.speed,
     filter: filter ?? this.filter,
+    sttModel: sttModel ?? this.sttModel,
     keepAwake: keepAwake ?? this.keepAwake,
     haptics: haptics ?? this.haptics,
     showSteps: showSteps ?? this.showSteps,
@@ -125,6 +131,7 @@ class ViewPrefs {
         voice: p.getInt('voice') ?? 0,
         speed: p.getDouble('speed') ?? 1.05,
         filter: p.getString('filter') ?? 'strict',
+        sttModel: p.getString('sttModel') ?? '',
         keepAwake: p.getBool('keepAwake') ?? true,
         haptics: p.getBool('haptics') ?? true,
         showSteps: p.getBool('showSteps') ?? true,
@@ -145,6 +152,7 @@ class ViewPrefs {
       await p.setInt('voice', voice);
       await p.setDouble('speed', speed);
       await p.setString('filter', filter);
+      await p.setString('sttModel', sttModel);
       await p.setBool('keepAwake', keepAwake);
       await p.setBool('haptics', haptics);
       await p.setBool('showSteps', showSteps);
@@ -583,7 +591,8 @@ class _CallScreenState extends State<CallScreen> {
     if (old.prefs.earcons != prefs.earcons ||
         old.prefs.voice != prefs.voice ||
         old.prefs.speed != prefs.speed ||
-        old.prefs.filter != prefs.filter) {
+        old.prefs.filter != prefs.filter ||
+        old.prefs.sttModel != prefs.sttModel) {
       sendCallPrefs();
     }
   }
@@ -615,6 +624,7 @@ class _CallScreenState extends State<CallScreen> {
       'voice': prefs.voice,
       'speed': prefs.speed,
       'filter': prefs.filter,
+      'sttModel': prefs.sttModel,
     });
   }
 
@@ -981,7 +991,10 @@ class _CallScreenState extends State<CallScreen> {
       uploadStage = 'sending';
       uploadShare = 0;
     });
-    await _channel.invokeMethod('upload', {'path': path});
+    await _channel.invokeMethod('upload', {
+      'path': path,
+      'sttModel': prefs.sttModel,
+    });
   }
 
   Future<void> sendRecording(String transcript, double seconds) async {
@@ -1092,13 +1105,14 @@ class _CallScreenState extends State<CallScreen> {
   // --- settings ------------------------------------------------------------------------------
 
   Future<void> openSettings() async {
+    // Outside the builder: setSheet rebuilds it, and the sheet must show the new value, not reset.
+    var current = prefs;
     await showModalBottomSheet<void>(
       context: context,
       showDragHandle: true,
       isScrollControlled: true,
       builder: (context) => StatefulBuilder(
         builder: (context, setSheet) {
-          var current = prefs;
           void apply(ViewPrefs next) {
             widget.onPrefs?.call(next);
             setSheet(() => current = next);
@@ -1234,6 +1248,27 @@ class _CallScreenState extends State<CallScreen> {
                     'normal' => '소음은 버리고, 또렷한 목소리는 누구 것이든 들어요',
                     _ => '거르지 않아요 (소음이 말로 잘못 들릴 수 있어요)',
                   }, style: Theme.of(context).textTheme.bodySmall),
+                ),
+                ListTile(
+                  key: const Key('stt-model'),
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.record_voice_over_outlined),
+                  title: const Text('전사 방식'),
+                  subtitle: Text(
+                    current.sttModel.isEmpty
+                        ? '서버 기본값 · 품질·용량·속도 보고 고르기'
+                        : '${current.sttModel} · 품질·용량·속도 보고 고르기',
+                  ),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () async {
+                    final chosen = await Navigator.of(context).push<String>(
+                      MaterialPageRoute(
+                        builder: (_) =>
+                            SttModelPage(selected: current.sttModel),
+                      ),
+                    );
+                    if (chosen != null) apply(current.copy(sttModel: chosen));
+                  },
                 ),
                 section('통화'),
                 SwitchListTile(

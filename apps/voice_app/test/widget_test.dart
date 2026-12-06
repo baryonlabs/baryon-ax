@@ -7,6 +7,51 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+const sttModels = {
+  'default': 'whisper-turbo',
+  'recommended': 'sensevoice-ko',
+  'language': 'ko',
+  'models': [
+    {
+      'id': 'whisper-turbo',
+      'name': 'Whisper Large v3 Turbo',
+      'status': 'installed',
+      'supports_language': true,
+      'badges': <String>[],
+      'disk_mb': 1030,
+      'memory_mb': 1150,
+      'quality': {
+        'label': '높음',
+        'cer_clean': 0.024,
+        'cer_phone': 0.03,
+        'cer_noisy': 0.05,
+        'basis': '합성 한국어 60문장',
+      },
+      'speed': {'label': '느림', 'sec_per_10s': 2.4},
+      'phantom': {'rate': 0.5},
+    },
+    {
+      'id': 'sensevoice-ko',
+      'name': 'SenseVoice Small',
+      'status': 'installed',
+      'supports_language': true,
+      'badges': ['recommended', 'fast'],
+      'disk_mb': 228,
+      'memory_mb': 420,
+      'quality': {'label': '높음', 'cer_clean': 0.03, 'summary': '빠르고 정확해요'},
+      'speed': {'label': '빠름', 'sec_per_10s': 0.31},
+      'phantom': {'rate': 0.04},
+    },
+    {
+      'id': 'parakeet-tdt-v3',
+      'name': 'Parakeet TDT 0.6B v3',
+      'status': 'available',
+      'supports_language': false,
+      'size_mb': 464,
+    },
+  ],
+};
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   final calls = <MethodCall>[];
@@ -37,6 +82,9 @@ void main() {
               'question': '참여자는 몇 명으로 할까요?',
               'updated': 0,
             };
+            if (request['op'] == 'stt.models') {
+              return jsonEncode({'id': 1, 'ok': true, 'data': sttModels});
+            }
             if (request['op'] == 'board.get') {
               if (boardFailure) {
                 return jsonEncode({
@@ -608,6 +656,57 @@ void main() {
     expect(SecretaryCard.number(1234567), '1,234,567');
   });
 
+  testWidgets('전사 방식: models from the server with quality, size and speed', (
+    tester,
+  ) async {
+    await open(tester);
+    await tester.tap(find.byKey(const Key('settings')));
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.byKey(const Key('stt-model')),
+      150,
+      scrollable: find.byType(Scrollable).last,
+    );
+    await tester.ensureVisible(find.byKey(const Key('stt-model')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('stt-model')));
+    await tester.pumpAndSettle();
+    expect(find.text('전사 방식'), findsWidgets);
+    expect(
+      find.text('기본'),
+      findsOneWidget,
+    ); // whisper-turbo: what calls use now
+    expect(find.text('추천'), findsOneWidget); // sensevoice-ko
+    expect(find.text('품질 높음 · 글자 오류 2.4%'), findsOneWidget);
+    expect(find.text('속도 빠름 · 10초 말에 0.31초'), findsOneWidget);
+    expect(find.text('용량 1.0 GB · 메모리 1.1 GB'), findsOneWidget);
+    expect(find.textContaining('소음을 말로 착각 50%'), findsOneWidget);
+    expect(
+      find.text('한국어를 지원하지 않아요'),
+      findsOneWidget,
+    ); // parakeet: shown, not choosable
+    expect(find.textContaining('측정 방법: 합성 한국어'), findsOneWidget);
+
+    await tester.ensureVisible(find.byKey(const Key('stt-parakeet-tdt-v3')));
+    await tester.tap(find.byKey(const Key('stt-parakeet-tdt-v3')), warnIfMissed: false);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('stt-sensevoice-ko')), findsOneWidget);
+
+    await tester.ensureVisible(find.byKey(const Key('stt-sensevoice-ko')));
+    await tester.tap(find.byKey(const Key('stt-sensevoice-ko')), warnIfMissed: false);
+    await tester.pumpAndSettle();
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getString('sttModel'), 'sensevoice-ko');
+    expect(
+      calls
+          .where((call) => call.method == 'callPrefs')
+          .last
+          .arguments['sttModel'],
+      'sensevoice-ko',
+    );
+    expect(find.textContaining('sensevoice-ko ·'), findsOneWidget);
+  });
+
   testWidgets('a recording becomes text and goes to the secretary', (
     tester,
   ) async {
@@ -627,6 +726,7 @@ void main() {
     });
     expect(calls.lastWhere((call) => call.method == 'upload').arguments, {
       'path': '/cache/rec.pcm',
+      'sttModel': '',
     });
     await emit(tester, {
       'type': 'upload',
