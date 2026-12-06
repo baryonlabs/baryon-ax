@@ -511,21 +511,27 @@ class _CallScreenState extends State<CallScreen> {
   double get micInput => recording ? recordLevel : micLevel;
 
   /// The face floats over the conversation; drag it anywhere, tap to make it bigger or smaller.
+  /// [box] is the conversation area only, so the face never covers the top bar or the
+  /// 게이트웨이 · 브레인 row above it.
+  double get faceSize => faceLarge ? 168.0 : 96.0;
+
+  Rect faceRect(BoxConstraints box) {
+    final size = faceSize;
+    final position = facePosition ?? Offset(box.maxWidth - size - 8, 8);
+    return clampInto(box, position, size);
+  }
+
   Widget floatingFace(BoxConstraints box) {
-    final size = faceLarge ? 168.0 : 96.0;
-    final position = facePosition ?? Offset(box.maxWidth - size - 8, 56);
-    final clamped = Offset(
-      position.dx.clamp(0, math.max(0, box.maxWidth - size)).toDouble(),
-      position.dy.clamp(0, math.max(0, box.maxHeight - size)).toDouble(),
-    );
+    final size = faceSize;
+    final rect = faceRect(box);
     return Positioned(
-      left: clamped.dx,
-      top: clamped.dy,
+      left: rect.left,
+      top: rect.top,
       child: GestureDetector(
         key: const Key('face'),
         onTap: () => setState(() => faceLarge = !faceLarge),
         onPanUpdate: (drag) =>
-            setState(() => facePosition = clamped + drag.delta),
+            setState(() => facePosition = rect.topLeft + drag.delta),
         child: MicActivityRing(
           activity: micActivity,
           level: micInput,
@@ -545,15 +551,48 @@ class _CallScreenState extends State<CallScreen> {
     );
   }
 
-  /// Where the call button sits: top left, under the top bar and the connection row, unless dragged.
-  static const callButtonHome = Offset(12, 92);
+  /// A square of [size] at [position], kept inside the conversation area.
+  static Rect clampInto(BoxConstraints box, Offset position, double size) =>
+      Rect.fromLTWH(
+        position.dx.clamp(0, math.max(0, box.maxWidth - size)).toDouble(),
+        position.dy.clamp(0, math.max(0, box.maxHeight - size)).toDouble(),
+        size,
+        size,
+      );
+
+  /// Room the conversation keeps free at its top and bottom for the floating call button and
+  /// face, so that at rest (scrolled to either end) no bubble sits under them. A button parked
+  /// in the top third reserves space at the top, one in the bottom third at the bottom; one
+  /// parked in the middle floats over the conversation like any floating button.
+  ({double top, double bottom}) floatingReserve(BoxConstraints box) {
+    final rects = [callButtonRect(box), if (prefs.showFace) faceRect(box)];
+    var top = 0.0, bottom = 0.0;
+    for (final r in rects) {
+      if (r.top < box.maxHeight / 3) {
+        top = math.max(top, r.bottom + floatingGap);
+      } else if (r.bottom > box.maxHeight * 2 / 3) {
+        bottom = math.max(bottom, box.maxHeight - r.top + floatingGap);
+      }
+    }
+    return (top: top, bottom: bottom);
+  }
+
+  static const floatingGap = 8.0;
+
+  /// Where the call button sits: top left of the conversation area, unless dragged. The
+  /// position is relative to the conversation area (below the top bar and the connection row);
+  /// 1.3.0 saved it relative to the whole screen under other keys, which are not read.
+  static const callButtonHome = Offset(12, 8);
   static const callButtonBox = 64.0; // a 56 dp button plus the connecting ring
   Offset? callButtonPosition;
+
+  Rect callButtonRect(BoxConstraints box) =>
+      clampInto(box, callButtonPosition ?? callButtonHome, callButtonBox);
 
   Future<void> loadCallButtonPosition() async {
     try {
       final p = await SharedPreferences.getInstance();
-      final x = p.getDouble('callButtonX'), y = p.getDouble('callButtonY');
+      final x = p.getDouble('callDockX'), y = p.getDouble('callDockY');
       if (x != null && y != null && mounted) {
         setState(() => callButtonPosition = Offset(x, y));
       }
@@ -565,22 +604,14 @@ class _CallScreenState extends State<CallScreen> {
     if (position == null) return;
     try {
       final p = await SharedPreferences.getInstance();
-      await p.setDouble('callButtonX', position.dx);
-      await p.setDouble('callButtonY', position.dy);
+      await p.setDouble('callDockX', position.dx);
+      await p.setDouble('callDockY', position.dy);
     } catch (_) {}
   }
 
   /// One floating button that calls 슬라임 (green) or hangs up (red); a ring turns while it connects.
   Widget floatingCallButton(BoxConstraints box, ColorScheme scheme) {
-    final position = callButtonPosition ?? callButtonHome;
-    final clamped = Offset(
-      position.dx
-          .clamp(0, math.max(0, box.maxWidth - callButtonBox))
-          .toDouble(),
-      position.dy
-          .clamp(0, math.max(0, box.maxHeight - callButtonBox))
-          .toDouble(),
-    );
+    final clamped = callButtonRect(box).topLeft;
     final connecting = line == Line.connecting;
     return Positioned(
       left: clamped.dx,
@@ -1555,50 +1586,81 @@ class _CallScreenState extends State<CallScreen> {
                     padding: const EdgeInsets.symmetric(horizontal: 16),
                     child: Text(error!, style: TextStyle(color: scheme.error)),
                   ),
-                // The conversation: the biggest thing on screen.
+                // The conversation: the biggest thing on screen. The call button and the face
+                // float over this area only, never over the top bar or the connection row, and
+                // the list keeps room for them at its ends (floatingReserve).
                 Expanded(
-                  child: messages.isEmpty && !busyBubble && question == null
-                      ? _EmptyHint(inCall: inCall)
-                      : ListView.builder(
-                          controller: scroll,
-                          // in a call, room for the floating speaker and mic buttons
-                          padding: EdgeInsets.fromLTRB(
-                            12,
-                            4,
-                            12,
-                            inCall ? 112 : 16,
+                  child: LayoutBuilder(
+                    builder: (context, box) {
+                      final reserve = floatingReserve(box);
+                      return Stack(
+                        children: [
+                          Positioned.fill(
+                            child:
+                                messages.isEmpty &&
+                                    !busyBubble &&
+                                    question == null
+                                ? Padding(
+                                    padding: EdgeInsets.only(
+                                      top: reserve.top,
+                                      bottom: reserve.bottom,
+                                    ),
+                                    child: _EmptyHint(inCall: inCall),
+                                  )
+                                : ListView.builder(
+                                    controller: scroll,
+                                    // in a call, room for the floating speaker and mic buttons
+                                    padding: EdgeInsets.fromLTRB(
+                                      12,
+                                      math.max(4, reserve.top),
+                                      12,
+                                      math.max(
+                                        inCall ? 112 : 16,
+                                        reserve.bottom,
+                                      ),
+                                    ),
+                                    itemCount:
+                                        messages.length +
+                                        (busyBubble ? 1 : 0) +
+                                        (question != null ? 1 : 0),
+                                    itemBuilder: (context, index) {
+                                      if (index < messages.length) {
+                                        final previous = index > 0
+                                            ? messages[index - 1]
+                                            : null;
+                                        return _Bubble(
+                                          message: messages[index],
+                                          showTime:
+                                              previous == null ||
+                                              messages[index].at
+                                                      .difference(previous.at)
+                                                      .inMinutes >=
+                                                  10,
+                                        );
+                                      }
+                                      if (busyBubble &&
+                                          index == messages.length) {
+                                        return _WorkingBubble(
+                                          steps: prefs.showSteps
+                                              ? steps
+                                              : const [],
+                                          liveText: liveText,
+                                        );
+                                      }
+                                      return _QuestionCard(
+                                        question: question!,
+                                        onAnswer: send,
+                                      );
+                                    },
+                                  ),
                           ),
-                          itemCount:
-                              messages.length +
-                              (busyBubble ? 1 : 0) +
-                              (question != null ? 1 : 0),
-                          itemBuilder: (context, index) {
-                            if (index < messages.length) {
-                              final previous = index > 0
-                                  ? messages[index - 1]
-                                  : null;
-                              return _Bubble(
-                                message: messages[index],
-                                showTime:
-                                    previous == null ||
-                                    messages[index].at
-                                            .difference(previous.at)
-                                            .inMinutes >=
-                                        10,
-                              );
-                            }
-                            if (busyBubble && index == messages.length) {
-                              return _WorkingBubble(
-                                steps: prefs.showSteps ? steps : const [],
-                                liveText: liveText,
-                              );
-                            }
-                            return _QuestionCard(
-                              question: question!,
-                              onAnswer: send,
-                            );
-                          },
-                        ),
+                          if (prefs.showFace) floatingFace(box),
+                          // Drag it anywhere in the conversation; the spot is remembered.
+                          floatingCallButton(box, scheme),
+                        ],
+                      );
+                    },
+                  ),
                 ),
                 // Input: typing, with on-prem dictation.
                 if (recording || uploadStage != null) recordBar(scheme),
@@ -1665,14 +1727,6 @@ class _CallScreenState extends State<CallScreen> {
                 ),
               ],
             ),
-            // The secretary's face, floating over the conversation.
-            if (prefs.showFace)
-              Positioned.fill(
-                child: LayoutBuilder(
-                  builder: (context, box) =>
-                      Stack(children: [floatingFace(box)]),
-                ),
-              ),
             // Speaker and mute float at the bottom right during a call.
             if (!keyboard && inCall)
               Positioned(
@@ -1721,13 +1775,6 @@ class _CallScreenState extends State<CallScreen> {
                   ],
                 ),
               ),
-            // The call button floats at the top left (drag it anywhere; the spot is remembered).
-            Positioned.fill(
-              child: LayoutBuilder(
-                builder: (context, box) =>
-                    Stack(children: [floatingCallButton(box, scheme)]),
-              ),
-            ),
           ],
         ),
       ),
@@ -1935,6 +1982,7 @@ class _Bubble extends StatelessWidget {
           ),
         if (message.text.isNotEmpty || message.shown != null)
           Container(
+            key: const Key('bubble'),
             margin: const EdgeInsets.symmetric(vertical: 3),
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
             constraints: BoxConstraints(

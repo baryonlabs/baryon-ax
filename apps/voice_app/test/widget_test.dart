@@ -688,12 +688,18 @@ void main() {
     expect(find.textContaining('측정 방법: 합성 한국어'), findsOneWidget);
 
     await tester.ensureVisible(find.byKey(const Key('stt-parakeet-tdt-v3')));
-    await tester.tap(find.byKey(const Key('stt-parakeet-tdt-v3')), warnIfMissed: false);
+    await tester.tap(
+      find.byKey(const Key('stt-parakeet-tdt-v3')),
+      warnIfMissed: false,
+    );
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('stt-sensevoice-ko')), findsOneWidget);
 
     await tester.ensureVisible(find.byKey(const Key('stt-sensevoice-ko')));
-    await tester.tap(find.byKey(const Key('stt-sensevoice-ko')), warnIfMissed: false);
+    await tester.tap(
+      find.byKey(const Key('stt-sensevoice-ko')),
+      warnIfMissed: false,
+    );
     await tester.pumpAndSettle();
     final prefs = await SharedPreferences.getInstance();
     expect(prefs.getString('sttModel'), 'sensevoice-ko');
@@ -913,8 +919,135 @@ void main() {
       expect(moved.left, greaterThan(button.left + 80));
       expect(moved.top, greaterThan(button.top + 200));
       final saved = await SharedPreferences.getInstance();
-      expect(saved.getDouble('callButtonX'), isNotNull);
-      expect(saved.getDouble('callButtonY'), isNotNull);
+      expect(saved.getDouble('callDockX'), isNotNull);
+      expect(saved.getDouble('callDockY'), isNotNull);
+    },
+  );
+
+  // Galaxy A34: 1080 x 2340 px at 2.625 = about 411 x 891 dp, status bar on top, buttons below.
+  void phone(WidgetTester tester, Size size, double ratio) {
+    tester.view.physicalSize = size;
+    tester.view.devicePixelRatio = ratio;
+    tester.view.padding = FakeViewPadding(top: 24 * ratio, bottom: 48 * ratio);
+    addTearDown(tester.view.reset);
+  }
+
+  Future<void> seedHistory() async {
+    final at = DateTime(2026, 12, 6, 22, 40);
+    SharedPreferences.setMockInitialValues({
+      'history': jsonEncode([
+        {
+          'me': false,
+          'text': '안녕하세요, 슬라임이에요. 오늘 열린 PR 두 개와 CI 상태를 알려 드릴게요. 무엇부터 볼까요?',
+          'at': at.toIso8601String(),
+        },
+        {
+          'me': true,
+          'text': '열린 PR이랑 CI 알려줘',
+          'at': at.add(const Duration(minutes: 1)).toIso8601String(),
+        },
+        {
+          'me': false,
+          'text': 'PR 183은 CI가 통과했고, PR 158은 검토를 기다리고 있어요.',
+          'at': at.add(const Duration(minutes: 2)).toIso8601String(),
+        },
+      ]),
+    });
+  }
+
+  void expectNoOverlap(WidgetTester tester, String when) {
+    final face = tester.getRect(find.byKey(const Key('face')));
+    final call = tester.getRect(find.byKey(const Key('call-drag')));
+    final status = [
+      for (final key in [
+        'connection-bar',
+        'connection-gateway',
+        'connection-brain',
+        'settings',
+      ])
+        (key, tester.getRect(find.byKey(Key(key)))),
+    ];
+    final bubbles = find.byKey(const Key('bubble'));
+    expect(bubbles, findsNWidgets(3));
+    for (final (name, rect) in status) {
+      expect(face.overlaps(rect), isFalse, reason: '$when: face over $name');
+      expect(call.overlaps(rect), isFalse, reason: '$when: call over $name');
+    }
+    for (var i = 0; i < 3; i++) {
+      final bubble = tester.getRect(bubbles.at(i));
+      expect(
+        face.overlaps(bubble),
+        isFalse,
+        reason: '$when: face over bubble $i',
+      );
+      expect(
+        call.overlaps(bubble),
+        isFalse,
+        reason: '$when: call over bubble $i',
+      );
+    }
+    expect(face.overlaps(call), isFalse, reason: '$when: face over call');
+  }
+
+  for (final (name, size, ratio) in [
+    ('Galaxy A34', const Size(1080, 2340), 2.625),
+    ('small 360 dp phone', const Size(720, 1520), 2.0),
+    ('large phone', const Size(1440, 3120), 3.5),
+    ('tablet', const Size(1600, 2560), 2.0),
+  ]) {
+    testWidgets(
+      '$name: the face and the call button cover neither the connection row nor a bubble',
+      (tester) async {
+        phone(tester, size, ratio);
+        await seedHistory();
+        await open(tester);
+        await tester.pump(const Duration(milliseconds: 50));
+        expectNoOverlap(tester, 'idle');
+
+        await tester.tap(find.byKey(const Key('call')));
+        await tester.pump();
+        await emit(tester, {'type': 'state', 'state': 'connected'});
+        await tester.pump(const Duration(milliseconds: 50));
+        expectNoOverlap(tester, 'in a call');
+
+        // The bigger face (tap) still keeps clear of the row and the bubbles.
+        await tester.tap(find.byKey(const Key('face')));
+        await tester.pump(const Duration(milliseconds: 50));
+        expectNoOverlap(tester, 'large face');
+      },
+    );
+  }
+
+  testWidgets(
+    'A34: dragged up, the face and the call button stop under the connection row',
+    (tester) async {
+      phone(tester, const Size(1080, 2340), 2.625);
+      await seedHistory();
+      await open(tester);
+      await tester.pump(const Duration(milliseconds: 50));
+      final row = tester.getRect(find.byKey(const Key('connection-bar')));
+      await tester.drag(find.byKey(const Key('face')), const Offset(-60, -400));
+      await tester.drag(
+        find.byKey(const Key('call-drag')),
+        const Offset(0, -400),
+      );
+      await tester.pump();
+      final face = tester.getRect(find.byKey(const Key('face')));
+      final call = tester.getRect(find.byKey(const Key('call-drag')));
+      expect(face.top, greaterThanOrEqualTo(row.bottom));
+      expect(call.top, greaterThanOrEqualTo(row.bottom));
+      expect(
+        tester.getSemantics(find.byKey(const Key('call'))),
+        matchesSemantics(
+          tooltip: '슬라임에게 전화',
+          isButton: true,
+          hasTapAction: true,
+          isEnabled: true,
+          hasEnabledState: true,
+          isFocusable: true,
+          hasFocusAction: true,
+        ),
+      );
     },
   );
 }
