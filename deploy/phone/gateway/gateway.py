@@ -92,7 +92,7 @@ class Settings:
     language: str = field(default_factory=lambda: os.getenv("VOICE_LANGUAGE", "ko"))
     voice: int = field(default_factory=lambda: int(os.getenv("VOICE_ID", "0")))
     speed: float = field(default_factory=lambda: float(os.getenv("VOICE_SPEED", "1.05")))
-    greeting: str = field(default_factory=lambda: os.getenv("GREETING", "네, 비서입니다. 말씀하세요."))
+    greeting: str = field(default_factory=lambda: os.getenv("GREETING", "네, 슬라임입니다. 말씀하세요."))
     vad_model: str = field(default_factory=lambda: os.getenv("VAD_MODEL", "/models/silero_vad.onnx"))
     denoise_model: str = field(default_factory=lambda: os.getenv("DENOISE_MODEL", "/models/gtcrn_simple.onnx"))
     voice_filter: str = field(default_factory=lambda: os.getenv("GATEWAY_VOICE_FILTER", "strict"))
@@ -679,7 +679,7 @@ def relay_error(code: str, message: str, retry: str, request_id: object = None) 
 
 
 async def settings_request(client: httpx.AsyncClient, base_url: str, message: str) -> dict:
-    """One request from the app's "비서에게 알려 주기" screen, relayed to the secretary.
+    """One request from the app's "슬라임에게 알려 주기" screen, relayed to the secretary.
     Only these operations pass; the device token never reaches the secretary, and the secretary
     key never reaches the phone."""
     try:

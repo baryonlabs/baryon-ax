@@ -163,7 +163,7 @@ def public_error(status: int) -> dict[str, str]:
         return contract_error("approval_required", "사용자 승인이 필요해요.", "화면의 승인 요청을 확인해 주세요.")
     if status in {400, 404, 422}:
         return contract_error("invalid_input", "요청을 처리할 수 없어요.", "입력을 확인한 뒤 다시 시도해 주세요.")
-    return contract_error("unavailable", "비서를 지금 사용할 수 없어요.", "잠시 후 다시 시도해 주세요.")
+    return contract_error("unavailable", "슬라임을 지금 사용할 수 없어요.", "잠시 후 다시 시도해 주세요.")
 
 
 @app.exception_handler(HTTPException)
