@@ -38,6 +38,7 @@ import logging
 import re
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
+from decimal import Decimal
 from typing import Any
 
 logger = logging.getLogger("baryon.thread")
@@ -45,6 +46,7 @@ logger = logging.getLogger("baryon.thread")
 Complete = Callable[[list[dict[str, str]]], Awaitable[str]]
 
 VERSION = 1
+THREAD_TIMESTAMP_PATTERN = r"[0-9]{1,12}([.][0-9]{1,9})?"
 HUMAN, SELF_BOT, OTHER_BOT, USER_TOKEN_APP = "human", "self_bot", "other_bot", "user_token_app"
 OWNER, NEEDS_VERIFICATION = "owner", "needs_verification"
 PEOPLE = (HUMAN, USER_TOKEN_APP)
@@ -116,6 +118,39 @@ class Thread:
                 if mention.get("id") == user_id and mention.get("name"):
                     return mention["name"]
         return user_id
+
+
+def replay_snapshot(payload: dict, as_of_ts: str) -> tuple[dict, dict]:
+    """Project the supplied revisions onto an inclusive cutoff for review."""
+    cutoff = Decimal(as_of_ts)
+    messages = []
+    excluded = {"outside_window": 0, "unknown_revision": 0, "later_revision": 0, "deleted": 0}
+    for item in payload["messages"]:
+        ts = str(item.get("ts") or "")
+        edited_ts = item.get("edited_ts")
+        if not re.fullmatch(THREAD_TIMESTAMP_PATTERN, ts) or Decimal(ts) > cutoff:
+            excluded["outside_window"] += 1
+            continue
+        if item.get("deleted"):
+            excluded["deleted"] += 1
+            continue
+        if item.get("edited") or edited_ts is not None:
+            if (
+                not isinstance(edited_ts, str)
+                or not re.fullmatch(THREAD_TIMESTAMP_PATTERN, edited_ts)
+                or Decimal(edited_ts) < Decimal(ts)
+            ):
+                excluded["unknown_revision"] += 1
+                continue
+            if Decimal(edited_ts) > cutoff:
+                excluded["later_revision"] += 1
+                continue
+        # Snapshot reactions and interactions describe current state, without an event history.
+        messages.append({**item, "reactions": []})
+    return (
+        {**payload, "messages": messages, "interactions": []},
+        {"as_of_ts": as_of_ts, "messages_used": len(messages), "excluded": excluded},
+    )
 
 
 def parse_thread(payload: dict) -> Thread:

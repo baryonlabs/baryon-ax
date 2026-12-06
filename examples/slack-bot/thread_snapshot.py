@@ -6,7 +6,8 @@ rewritten, and reactions were ignored. A :class:`ThreadSnapshot` keeps the threa
 objects and stays current from events:
 
 * :func:`fetch_replies` pages through ``conversations.replies`` with the cursor until the thread is complete.
-* ``message_changed`` replaces the message with the original ``ts`` and marks it ``edited``; the message keeps
+* ``message_changed`` replaces the message with the original ``ts`` and marks it ``edited`` (unless it only added
+  a link preview or attachment: no ``edited`` stamp and the same text); the message keeps
   its original time (the day it belongs to is the day it was posted, not the day it was edited).
 * ``message_deleted`` leaves a tombstone: same ``ts`` and author, no text, ``deleted=True``.
 * ``reaction_added`` / ``reaction_removed`` update :attr:`Message.reactions` (emoji, who pressed it, count);
@@ -208,7 +209,13 @@ class ThreadSnapshot:
                     edited, author=known.author, from_me=known.from_me, thread_ts=edited.thread_ts or known.thread_ts,
                     reactions=edited.reactions if "reactions" in inner else known.reactions,
                     files=edited.files if "files" in inner else known.files)
-            edited = dataclasses.replace(edited, ts=ts, edited=True, subtype=known.subtype if known else "")
+            # An unfurl or attachment update (no ``edited`` stamp, same text) is not a revision; an earlier edit stays.
+            revised = edited.edited and not (known is not None and not inner.get("edited")
+                                             and edited.text_plain == known.text_plain)
+            edited = dataclasses.replace(
+                edited, ts=ts, subtype=known.subtype if known else "",
+                edited=revised or bool(known and known.edited),
+                edited_ts=edited.edited_ts or (known.edited_ts if known else None))
             self._messages[ts] = edited
         return edited
 
@@ -354,12 +361,11 @@ class SnapshotStore:
             if subtype in NOISE_SUBTYPES:
                 return
             message = Message.from_event(event, self.directory, self.me, self.my_bot_id)  # a thread never read
-            if subtype == "message_changed":
-                message = dataclasses.replace(message, edited=True)
         if message is None:
             return
         if subtype == "message_changed":
-            self.hold.on_edit(channel, message)
+            if message.edited:  # an unfurl-only change does not release a held message
+                self.hold.on_edit(channel, message)
         elif is_new:
             self.hold.submit(channel, message)
 
@@ -385,7 +391,8 @@ def message_payload(message: Message, incomplete: bool | None = None) -> dict:
         "mentions": mentions, "mentions_me": message.mentions_me, "addressed_to_me": message.addressed_to_me,
         "addressees": [m.id for m in message.addressees if m.kind in ("user", "usergroup") and not m.is_me],
         "reactions": [{"name": r.name, "users": list(r.users), "count": r.count} for r in message.reactions],
-        "edited": message.edited, "deleted": message.deleted, "incomplete": bool(incomplete),
+        "edited": message.edited, "edited_ts": message.edited_ts,
+        "deleted": message.deleted, "incomplete": bool(incomplete),
     }
 
 
