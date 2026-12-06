@@ -11,7 +11,11 @@ own while the conversation goes on, several at once:
   machine: no push, no PR, no mail. Publishing the result is a separate, spoken request to the
   secretary, which asks for confirmation as usual;
 * when it is stuck it asks a question (status "needs_input"); the secretary relays it and
-  passes the answer back.
+  passes the answer back;
+* it runs on the same model backends as the conversation (backends.py: B300, 4090, OpenRouter),
+  each pointed at through the CLI's own environment, so a stray ANTHROPIC_BASE_URL in the
+  secretary's environment does not reach it. A backend that fails moves the goal to the next one;
+  when every one fails, the goal is marked failed and the secretary says so.
 
 Goals are kept in a JSON file, so the list survives restarts of the secretary.
 """
@@ -30,6 +34,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
+from .backends import Backend, reachable
 from .policy import DENY_BASH
 from .sandbox import SandboxAdapter, SandboxPolicy, command_allowed, configured_adapter
 
@@ -53,6 +58,11 @@ EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 # Leaving the machine is the secretary's job, with a spoken yes. A goal agent never does it.
 OUTWARD = re.compile(r"\bgit\s+push\b|\bgh\s+(?:pr|release|issue|repo)\s+(?:create|merge|edit|close|delete)|\bnpm\s+publish\b"
                      r"|\btwine\s+upload\b|\bdocker\s+push\b|\bssh\b|\bscp\b|\brsync\b.*:|\bcurl\b.*(?:-X\s*(?:POST|PUT|DELETE)|--data|-d\s)")
+RESUME_NOTE = """
+이전 모델이 이 목표를 하다가 멈췄다. 작업 공간에 이미 바뀐 내용이 있을 수 있으니 git status와 git log로 확인하고 이어서 하라.
+"""
+# The goal itself ran out of room: another backend would not do better.
+FINAL_RESULTS = {"error_max_turns", "error_max_budget_usd"}
 STATUSES = ("queued", "running", "needs_input", "done", "failed", "unavailable", "cancelled", "interrupted")
 
 
@@ -116,13 +126,17 @@ class GoalManager:
     def __init__(self, state_dir: Path, client_factory: Callable[[Any], Any], notify: Callable[[Goal, str], None], *,
                  model: str = "sonnet", max_parallel: int = 3, options_factory: Callable[..., Any] | None = None,
                  make_worktree: Callable[[Goal], None] | None = None,
-                 brain: Callable[[], dict] | None = None, sandbox: SandboxAdapter | None = None) -> None:
+                 brain: Callable[[], dict] | None = None, sandbox: SandboxAdapter | None = None,
+                 backends: Callable[[], list[Backend]] | None = None,
+                 reach: Callable[[Backend], Any] = reachable) -> None:
         self.state_file = state_dir / "goals.json"
         self.client_factory = client_factory
         self.notify = notify  # (goal, event) -> None; event: started | step | needs_input | done | failed | cancelled
         self.model = model
         self.brain = brain  # () -> {"model", "effort", "fallback"}: the owner's choice in the app, read per goal
         self.sandbox = sandbox or configured_adapter()
+        self.backends = backends  # () -> [Backend], read per goal like the conversation's (backends.py)
+        self.reach = reach
         self.slots = asyncio.Semaphore(max_parallel)
         self.options_factory = options_factory or self._options
         self.make_worktree = make_worktree or self._make_worktree
@@ -214,6 +228,17 @@ class GoalManager:
     # --- running one goal ---------------------------------------------------------------
 
     async def _run(self, goal: Goal) -> None:
+        try:
+            await self._run_goal(goal)
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:  # never let a goal die without telling the owner
+            logger.exception("goal %s failed", goal.id)
+            if goal.status in ("queued", "running", "needs_input"):
+                self._update(goal, "failed", status="failed", question="",
+                             summary=f"실패했어요: {type(error).__name__}"[:300])
+
+    async def _run_goal(self, goal: Goal) -> None:
         async with self.slots:  # at most max_parallel goal agents at once; the rest wait as "queued"
             if goal.status == "cancelled":
                 return
@@ -231,36 +256,87 @@ class GoalManager:
                              summary=f"안전한 실행 샌드박스를 사용할 수 없어요: {available.reason}"[:300])
                 return
             self._update(goal, "started", status="running")
-            client = self.client_factory(self.options_factory(goal, self._permission(goal), self._ask_tool(goal)))
-            text = ""
-            try:
-                await asyncio.wait_for(client.connect(), timeout=policy.limits.wall_seconds)
-                await client.query(GOAL_PROMPT.format(goal=goal.goal, done_when=goal.done_when,
-                                                      worktree=goal.worktree, branch=goal.branch))
-                async def receive() -> None:
-                    nonlocal text
-                    async for message in client.receive_response():
-                        kind = type(message).__name__
-                        if kind == "AssistantMessage":
-                            for block in message.content:
-                                name = type(block).__name__
-                                if name == "TextBlock":
-                                    text = block.text[:policy.limits.output_bytes]
-                                elif name == "ToolUseBlock" and block.name not in ("TodoWrite", "ToolSearch"):
-                                    step = describe_step(block.name, block.input or {})
-                                    self._update(goal, "step", steps=(goal.steps + [step])[-20:])
-                        elif kind == "ResultMessage":
-                            goal.cost_usd = getattr(message, "total_cost_usd", None)
-                            if getattr(message, "is_error", False):
-                                raise RuntimeError(getattr(message, "result", "") or "agent error")
-                await asyncio.wait_for(receive(), timeout=policy.limits.wall_seconds)
-                self._update(goal, "done", status="done", question="", summary=re.sub(r"\s+", " ", text).strip()[:600])
-            except asyncio.CancelledError:
-                raise
-            except Exception as error:
-                logger.exception("goal %s failed", goal.id)
-                self._update(goal, "failed", status="failed", summary=f"실패했어요: {error}"[:300])
-            finally:
+            backends: list[Backend | None] = list(self.backends() if self.backends else []) or [None]
+            failures: list[str] = []
+            for index, backend in enumerate(backends):
+                last = index == len(backends) - 1
+                name = backend.name if backend else "claude"
+                if backend is not None and not last and not await self.reach(backend):
+                    logger.warning("goal %s model backend %s unreachable; trying the next one", goal.id, backend.public())
+                    failures.append(f"{name}: 연결 안 됨")
+                    self._update(goal, "step", steps=(goal.steps + [f"모델 {name} 연결 안 됨, 다음 모델로"])[-20:])
+                    continue
+                if backend is not None:
+                    logger.info("goal %s model backend %s", goal.id, backend.public())
+                kind, detail = await self._attempt(goal, policy, backend, last, resumed=bool(failures))
+                if kind == "done":
+                    return
+                failures.append(f"{name}: {detail}")
+                if kind == "final":
+                    self._update(goal, "failed", status="failed", question="", summary=f"실패했어요: {detail}"[:300])
+                    return
+                logger.warning("goal %s model backend %s failed: %s", goal.id, name, detail[:300])
+                step = f"모델 {name} 실패: {detail}"[:60] if last else f"모델 {name} 실패, 다음 모델로: {detail}"[:60]
+                self._update(goal, "step", steps=(goal.steps + [step])[-20:])
+            self._update(goal, "failed", status="failed", question="", summary=all_failed(failures))
+
+    async def _attempt(self, goal: Goal, policy: SandboxPolicy, backend: Backend | None, last: bool,
+                       resumed: bool) -> tuple[str, str]:
+        """Run the goal once on one backend: ("done", ""), ("backend", why) when the model or the CLI failed
+        and the next backend may do better, or ("final", why) when it would not (out of time or turns)."""
+        text = ""
+        client = None
+        try:
+            extra = {"backend": backend, "last": last} if backend is not None else {}
+            client = self.client_factory(self.options_factory(goal, self._permission(goal), self._ask_tool(goal), **extra))
+            await asyncio.wait_for(client.connect(), timeout=policy.limits.wall_seconds)
+            prompt = GOAL_PROMPT.format(goal=goal.goal, done_when=goal.done_when, worktree=goal.worktree, branch=goal.branch)
+            await client.query(prompt + (RESUME_NOTE if resumed else ""))
+            error = ""
+
+            async def receive() -> None:
+                nonlocal text, error
+                async for message in client.receive_response():
+                    kind = type(message).__name__
+                    if kind == "AssistantMessage":
+                        if getattr(message, "error", None):
+                            # The CLI reports an API failure (model missing, server down, quota) as a synthetic
+                            # assistant message; it is not the goal's report.
+                            said = " ".join(getattr(block, "text", "") for block in message.content).strip()
+                            error = f"{message.error}: {said}" if said else str(message.error)
+                            continue
+                        for block in message.content:
+                            name = type(block).__name__
+                            if name == "TextBlock":
+                                text = block.text[:policy.limits.output_bytes]
+                            elif name == "ToolUseBlock" and block.name not in ("TodoWrite", "ToolSearch"):
+                                step = describe_step(block.name, block.input or {})
+                                self._update(goal, "step", steps=(goal.steps + [step])[-20:])
+                    elif kind == "ResultMessage":
+                        goal.cost_usd = getattr(message, "total_cost_usd", None)
+                        if getattr(message, "is_error", False):
+                            subtype = str(getattr(message, "subtype", "") or "")
+                            reason = str(getattr(message, "result", "") or subtype or "agent error")
+                            if subtype in FINAL_RESULTS:
+                                raise FinalError(reason)
+                            error = error or reason
+
+            await asyncio.wait_for(receive(), timeout=policy.limits.wall_seconds)
+            if error:
+                return "backend", error[:300]
+            self._update(goal, "done", status="done", question="", summary=re.sub(r"\s+", " ", text).strip()[:600])
+            return "done", ""
+        except asyncio.CancelledError:
+            raise
+        except asyncio.TimeoutError:
+            return "final", "시간 제한을 넘었어요"
+        except FinalError as error:
+            return "final", str(error)
+        except Exception as error:
+            logger.exception("goal %s attempt failed", goal.id)
+            return "backend", f"{type(error).__name__}: {error}"[:300]
+        finally:
+            if client is not None:
                 try:
                     await client.disconnect()
                 except Exception:
@@ -294,7 +370,7 @@ class GoalManager:
             return answer
         return ask
 
-    def _options(self, goal: Goal, can_use_tool, ask):
+    def _options(self, goal: Goal, can_use_tool, ask, backend: Backend | None = None, last: bool = True):
         from claude_agent_sdk import ClaudeAgentOptions, create_sdk_mcp_server, tool
 
         @tool("ask_user", "Ask the user one short question (they answer by voice through the secretary). Waits for the answer.",
@@ -306,10 +382,17 @@ class GoalManager:
                                  text=True).stdout.strip()
         git_dir = git_dir if os.path.isabs(git_dir) else os.path.join(goal.repo, git_dir)
         choice = self.brain() if self.brain else {"model": self.model, "effort": None, "fallback": None}
+        env: dict[str, str] = {}
+        if backend is not None:
+            # As in the conversation: Claude aliases, effort and the Claude fallback mean nothing to the
+            # backend's model, and its environment overrides whatever the secretary inherited.
+            choice = {"model": backend.model, "effort": None, "fallback": None}
+            env = backend.env(last=last)
         return ClaudeAgentOptions(
             model=choice["model"],
             effort=choice["effort"],
             fallback_model=choice["fallback"],
+            env=env,
             cwd=goal.worktree,
             add_dirs=[git_dir],  # commits write into the main repository's .git
             setting_sources=[],
@@ -338,6 +421,17 @@ class GoalManager:
         goal.worktree = str(base / f"{repo.name}-{goal.id}")
         subprocess.run(["git", "-C", str(repo), "worktree", "add", "-b", goal.branch, goal.worktree, "HEAD"],
                        check=True, capture_output=True, text=True)
+
+
+class FinalError(Exception):
+    """The goal failed in a way another backend would not fix."""
+
+
+def all_failed(failures: list[str]) -> str:
+    """What the owner hears when no backend could run the goal: short, with the backends' names. The errors
+    themselves are in the goal's steps and the log, not read aloud."""
+    names = ", ".join(item.split(":", 1)[0] for item in failures)
+    return f"모델 서버가 모두 응답하지 않아 작업하지 못했어요({names}). 잠시 후 다시 맡겨 주세요."[:300]
 
 
 def describe_step(tool: str, tool_input: dict) -> str:

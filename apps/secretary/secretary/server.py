@@ -32,7 +32,8 @@ Environment:
     SECRETARY_IDLE_SECONDS close idle conversations after this long (default 900)
     SECRETARY_LOG_TEXT     1 to also log what was said (off by default; logs.py)
     SECRETARY_B300_URL/_MODEL, SECRETARY_4090_URL/_MODEL, SECRETARY_USE_OPENROUTER=1 + OPENROUTER_API_KEY
-                           model backends for the conversation, tried in that order (backends.py)
+                           model backends for the conversation and the goal agents, tried in that order
+                           (backends.py); each overrides any ANTHROPIC_BASE_URL inherited from this environment
     SECRETARY_BRAIN        "tiers" for the opt-in text-only conversation over the model tiers (tier_brain.py);
                            unset keeps the Claude Agent SDK conversation with tools and MCP
 """
@@ -157,9 +158,15 @@ async def lifespan(_: FastAPI):
         ))
     ticker = asyncio.create_task(notifier.run())
     if goal_manager is None and "options_factory" not in session_kwargs:
+        # Goal agents run on the same backends as the conversation (read per goal), in the same order.
         goal_manager = GoalManager(STATE_DIR, client_factory, on_goal, model=MODEL, max_parallel=MAX_GOALS,
                                    brain=lambda: profile.goal_agent_brain(MODEL) if profile else
-                                   {"model": MODEL, "effort": None, "fallback": None})
+                                   {"model": MODEL, "effort": None, "fallback": None},
+                                   backends=backends_from_env)
+    if os.getenv("ANTHROPIC_BASE_URL") and not backends_from_env():
+        # With backends, each CLI gets its own ANTHROPIC_BASE_URL; without them this one reaches every CLI.
+        logger.warning("ANTHROPIC_BASE_URL is set in the secretary's environment and no model backend is configured: "
+                       "conversations and goal agents will use it")
     reaper = asyncio.create_task(reap_idle())
     yield
     reaper.cancel()
