@@ -9,7 +9,10 @@ per turn. Each turn's output is turned into small events that a voice client spe
     {"type": "confirmed", "id", "allow"}     the user's answer was applied
     {"type": "card", "card": {...}}          something to look at on the phone (screen.py), not spoken
     {"type": "done", "cost_usd", "ms"}       the turn finished
-    {"type": "error", "message"}
+    {"type": "error", "message"}             the turn failed (also when the model answered with an error)
+
+The model runs on the first working backend of backends.py (B300, 4090, OpenRouter). A turn the
+model could not answer at all moves the session to the next backend and is asked again there.
 """
 
 from __future__ import annotations
@@ -27,6 +30,7 @@ from pathlib import Path
 from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
+from .backends import Backend, reachable
 from .logs import log_text, shown
 from .policy import confirmation_prompt, decide, parse_answer, status_label
 from .mail_tools import mail_tools
@@ -129,7 +133,7 @@ def goal_tools(manager: Any, repo: str):
 
 def build_options(can_use_tool: Callable, *, cwd: str, model: str, mcp_names: list[str], goals: Any = None,
                   profile: Any = None, effort: str | None = None, fallback: str | None = None, notifier: Any = None,
-                  show: Callable[[dict], None] | None = None):
+                  show: Callable[[dict], None] | None = None, env: dict[str, str] | None = None):
     from claude_agent_sdk import ClaudeAgentOptions
 
     today = datetime.now(ZoneInfo(os.getenv("SECRETARY_TZ", "Asia/Seoul"))).strftime("%Y년 %m월 %d일 %A %H시 %M분")
@@ -138,6 +142,7 @@ def build_options(can_use_tool: Callable, *, cwd: str, model: str, mcp_names: li
         effort=effort,
         fallback_model=fallback,
         cwd=cwd,
+        env=env or {},
         include_partial_messages=True,
         can_use_tool=can_use_tool,
         setting_sources=[],  # lean: no user hooks/plugins/CLAUDE.md, which add seconds and cost per turn
@@ -193,7 +198,8 @@ class Session:
     def __init__(self, client_factory: Callable[[Any], Any], *, owner: str, cwd: str, model: str, mcp_names: list[str],
                  options_factory: Callable[..., Any] = build_options, goals: Any = None, profile: Any = None,
                  effort: str | None = None, fallback: str | None = None, notifier: Any = None,
-                 caller: CallerIdentity | None = None) -> None:
+                 caller: CallerIdentity | None = None, backends: list[Backend] | None = None,
+                 reach: Callable[[Backend], Any] = reachable) -> None:
         self.id = uuid.uuid4().hex
         self.owner = owner
         self.caller = caller
@@ -207,6 +213,7 @@ class Session:
         self._task: asyncio.Task | None = None
         self._last_status = ""
         self._after_tool = False
+        self._interrupted = False
         self._tasks: dict[str, dict] = {}
         self.notices: list[str] = []
         extra = {"goals": goals} if goals is not None else {}
@@ -219,10 +226,60 @@ class Session:
             extra["effort"] = effort
         if fallback:
             extra["fallback"] = fallback
-        self._client = client_factory(options_factory(self._can_use_tool, cwd=cwd, model=model, mcp_names=mcp_names, **extra))
+        self.backends = list(backends or [])
+        self.backend = 0  # index into self.backends
+        self._reach = reach
+        self._new_client = lambda: client_factory(options_factory(self._can_use_tool, cwd=cwd, mcp_names=mcp_names,
+                                                                  **self._model_options(model, extra)))
+        self._client = self._new_client()
+
+    def _model_options(self, model: str, extra: dict) -> dict:
+        """The model and, on a backend, the CLI environment that points at it. Claude aliases, effort and the
+        Claude fallback model mean nothing to a local model, so a backend's own model replaces them."""
+        if not self.backends:
+            return {"model": model, **extra}
+        backend = self.backends[self.backend]
+        rest = {key: value for key, value in extra.items() if key not in {"effort", "fallback"}}
+        return {"model": backend.model, "env": backend.env(last=self.backend == len(self.backends) - 1), **rest}
+
+    @property
+    def backend_name(self) -> str:
+        return self.backends[self.backend].name if self.backends else "claude"
 
     async def start(self) -> None:
+        # Skip backends nobody answers on (a powered-off GPU box) before the first turn waits on them.
+        while self.backend < len(self.backends) - 1 and not await self._reach(self.backends[self.backend]):
+            logger.warning("model backend %s unreachable session=%s; trying %s", self.backends[self.backend].public(),
+                           self.id, self.backends[self.backend + 1].public())
+            self.backend += 1
+            self._client = self._new_client()
+        if self.backends:
+            logger.info("model backend session=%s %s", self.id, self.backends[self.backend].public())
         await self._client.connect()
+
+    async def _next_backend(self, reason: str) -> bool:
+        """Move this conversation to the next backend after the current one could not answer.
+        The new backend starts without the earlier turns of this call."""
+        while self.backend < len(self.backends) - 1:
+            failed = self.backends[self.backend]
+            self.backend += 1
+            backend = self.backends[self.backend]
+            last = self.backend == len(self.backends) - 1
+            if not last and not await self._reach(backend):
+                logger.warning("model backend %s unreachable session=%s", backend.public(), self.id)
+                continue
+            logger.warning("model backend %s failed session=%s (%s); falling back to %s", failed.public(), self.id,
+                           reason[:200], backend.public())
+            with contextlib.suppress(Exception):
+                await self._client.disconnect()
+            self._client = self._new_client()
+            try:
+                await self._client.connect()
+            except Exception as error:
+                reason = f"connect failed: {type(error).__name__}"
+                continue
+            return True
+        return False
 
     async def close(self) -> None:
         self.closed = True
@@ -294,6 +351,7 @@ class Session:
         self._resolve_pending(False, "interrupt")
         self.backlog.clear()
         if self.busy:
+            self._interrupted = True
             try:
                 await self._client.interrupt()
             except Exception:
@@ -330,16 +388,31 @@ class Session:
 
         acknowledgement = asyncio.create_task(acknowledge_if_slow())
         try:
-            await self._client.query(user_message(text, images) if images else text)
-            async for message in self._client.receive_response():
-                self._translate(message, started, emit=emit_response)
-        except asyncio.CancelledError:
-            raise
-        except Exception as error:  # report to the caller instead of dropping the line silently
-            logger.exception("turn failed")
-            emit_response({"type": "error", "message": str(error)[:200]})
-            self.emit({"type": "done", "cost_usd": None, "ms": int((time.perf_counter() - started) * 1000),
-                       "first_response_ms": first_response_ms})
+            self._interrupted = False
+            while True:
+                outcome: dict[str, Any] = {"acted": False, "error": ""}
+                try:
+                    await self._client.query(user_message(text, images) if images else text)
+                    async for message in self._client.receive_response():
+                        self._translate(message, started, emit=emit_response, outcome=outcome)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as error:
+                    logger.exception("turn failed session=%s backend=%s", self.id, self.backend_name)
+                    outcome["error"] = outcome["error"] or f"{type(error).__name__}: {error}"
+                if not outcome["error"]:
+                    break
+                if self._interrupted:  # the caller cut the turn short: not a model failure
+                    self.emit({"type": "done", "cost_usd": None, "ms": int((time.perf_counter() - started) * 1000)})
+                    break
+                # Nothing was said or done yet, so the same request can safely go to the next backend.
+                if not outcome["acted"] and not self.closed and await self._next_backend(outcome["error"]):
+                    continue
+                logger.error("turn failed session=%s backend=%s: %s", self.id, self.backend_name, outcome["error"][:300])
+                emit_response({"type": "error", "message": "모델이 지금 답할 수 없어요. 잠시 후 다시 말씀해 주세요."})
+                self.emit({"type": "done", "cost_usd": None, "ms": int((time.perf_counter() - started) * 1000),
+                           "first_response_ms": first_response_ms})
+                break
         finally:
             acknowledgement.cancel()
             with contextlib.suppress(asyncio.CancelledError):
@@ -351,8 +424,12 @@ class Session:
         if self.backlog and not self.closed:
             self._task = asyncio.create_task(self._run(self.backlog.pop(0)))
 
-    def _translate(self, message: Any, started: float, emit: Callable[[dict], None] | None = None) -> None:
+    def _translate(self, message: Any, started: float, emit: Callable[[dict], None] | None = None,
+                   outcome: dict | None = None) -> None:
+        """Turn one SDK message into caller events. `outcome` collects, for the attempt in progress, whether
+        anything was said or done (`acted`) and why the model failed (`error`), if it did."""
         emit = emit or self.emit
+        outcome = outcome if outcome is not None else {"acted": False, "error": ""}
         kind = type(message).__name__
         if kind == "StreamEvent":
             event = message.event
@@ -361,10 +438,18 @@ class Session:
                 if self._after_tool and delta and not delta[0].isspace():
                     delta = "\n" + delta  # text resumed after a tool call: keep sentences apart
                 self._after_tool = False
+                outcome["acted"] = True
                 emit({"type": "text", "delta": delta})
         elif kind == "AssistantMessage":
+            if getattr(message, "error", None):
+                # The CLI reports an API failure (model missing, server down, quota) as a synthetic
+                # assistant message; its text is not streamed, so the caller would hear nothing.
+                text = " ".join(getattr(block, "text", "") for block in message.content).strip()
+                outcome["error"] = f"{message.error}: {text}" if text else str(message.error)
+                return
             for block in message.content:
                 if type(block).__name__ == "ToolUseBlock":
+                    outcome["acted"] = True
                     self._after_tool = True
                     if block.name in SILENT_TOOLS:
                         continue
@@ -390,6 +475,11 @@ class Session:
                     emit({"type": "task", "id": tool_id, **task, "status": "failed" if failed else "sent",
                                "result": result_text(getattr(block, "content", ""))[:200]})
         elif kind == "ResultMessage":
+            if getattr(message, "is_error", False):
+                # _run falls back to the next backend (if nothing was said yet) or reports the error, then ends the turn.
+                outcome["error"] = outcome["error"] or f"result {getattr(message, 'subtype', '')}: " \
+                                                       f"{str(getattr(message, 'result', '') or '')[:200]}"
+                return
             self.emit({"type": "done", "cost_usd": getattr(message, "total_cost_usd", None),
                        "ms": int((time.perf_counter() - started) * 1000)})
 
