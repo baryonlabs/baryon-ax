@@ -163,7 +163,7 @@ class RecordService : Service() {
             callUrl.substringBefore("?").replace(Regex("/v1/voice/call$"), "") + "/v1/voice/upload"
 
         /** Stream a recording to the gateway and report its text (events above). */
-        fun upload(callUrl: String, token: String, path: String) {
+        fun upload(callUrl: String, token: String, path: String, sttModel: String = "") {
             val file = File(path)
             if (!file.exists()) {
                 VoiceEngine.emit("upload_error", "message" to "녹음 파일이 없어요.")
@@ -173,7 +173,9 @@ class RecordService : Service() {
             client.newWebSocket(request, object : WebSocketListener() {
                 override fun onOpen(webSocket: WebSocket, response: Response) {
                     thread(name = "upload") {
-                        webSocket.send(JSONObject().put("type", "recording").put("rate", RATE).toString())
+                        val start = JSONObject().put("type", "recording").put("rate", RATE)
+                        if (sttModel.isNotEmpty()) start.put("model", sttModel) // 전사 방식; empty = server default
+                        webSocket.send(start.toString())
                         val total = file.length()
                         var sent = 0L
                         file.inputStream().use { input ->
