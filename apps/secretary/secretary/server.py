@@ -18,6 +18,7 @@ signed in) and is reached only by the Baryon AX API, which authenticates the own
     DELETE /v1/notifications/{id}           cancel one
     POST   /v1/notifications/{id}/ack       the phone showed it
     GET    /v1/notifications/stream         server-sent events the phone gateway passes to the app
+    GET    /v1/status                       brain status for the phone: which model backend answers (status.py)
     GET    /health
 
 Environment:
@@ -61,6 +62,7 @@ from .backends import backends_from_env
 from .goals import Goal, GoalManager
 from .notify import Notifier, public
 from .profile import Profile
+from . import status as brain_status
 from .session import Session
 from .contracts import CallerIdentity, error as contract_error
 
@@ -250,6 +252,14 @@ async def health() -> dict:
     return {"ok": True, "sessions": len(sessions), "model": MODEL, "brain": BRAIN_MODE, "mcp": MCP_NAMES,
             "configured": bool(API_KEY),
             "goals_running": len(active)}
+
+
+@app.get("/v1/status")
+async def read_status(authorization: str | None = Header(None)) -> dict:
+    """Whether the brain can answer: each model backend up or down with its connect time, the one a new call
+    starts on, and the last turn's outcome. Names and numbers only; no URL, host or key (status.py)."""
+    require_key(authorization)
+    return await brain_status.report(backends_from_env(), MODEL)
 
 
 @app.get("/v1/board")

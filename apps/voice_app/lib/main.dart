@@ -11,6 +11,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'alerts_settings.dart';
 import 'board.dart';
 import 'cards.dart';
+import 'connection_status.dart';
 import 'face.dart';
 import 'mic_activity.dart';
 import 'secretary_page.dart';
@@ -471,6 +472,13 @@ class _CallScreenState extends State<CallScreen> {
   Offset? facePosition;
   bool faceLarge = false;
 
+  // 게이트웨이 · 브레인 indicator under the top bar (connection_status.dart).
+  late final connection = ConnectionMonitor(
+    request: (request) => _channel.invokeMethod<String>('secretary', {
+      'request': jsonEncode(request),
+    }),
+  );
+
   bool get inCall =>
       line == Line.connecting || line == Line.connected || line == Line.muted;
 
@@ -546,6 +554,7 @@ class _CallScreenState extends State<CallScreen> {
     });
     loadConfig();
     checkRecording();
+    connection.start();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) checkForUpdate(context);
     });
@@ -593,6 +602,7 @@ class _CallScreenState extends State<CallScreen> {
     widget.outbox?.removeListener(takeOutbox);
     subscription?.cancel();
     saveTimer?.cancel();
+    connection.dispose();
     input.dispose();
     super.dispose();
   }
@@ -651,6 +661,7 @@ class _CallScreenState extends State<CallScreen> {
   }
 
   void onEvent(Map<String, dynamic> event) {
+    if (event['type'] == 'state') connection.callState('${event['state']}');
     setState(() {
       switch (event['type']) {
         case 'state':
@@ -1318,6 +1329,8 @@ class _CallScreenState extends State<CallScreen> {
                       checkForUpdate(this.context, manual: true);
                     },
                   ),
+                section('연결 상태'),
+                ConnectionPanel(monitor: connection),
               ],
             ),
           );
@@ -1420,6 +1433,7 @@ class _CallScreenState extends State<CallScreen> {
                     ],
                   ),
                 ),
+                ConnectionBar(monitor: connection),
                 if (error != null)
                   Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 16),

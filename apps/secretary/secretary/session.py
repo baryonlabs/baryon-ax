@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
+from . import status
 from .backends import Backend, reachable
 from .logs import log_text, shown
 from .policy import confirmation_prompt, decide, parse_answer, status_label
@@ -401,6 +402,7 @@ class Session:
                     logger.exception("turn failed session=%s backend=%s", self.id, self.backend_name)
                     outcome["error"] = outcome["error"] or f"{type(error).__name__}: {error}"
                 if not outcome["error"]:
+                    status.record_turn(self.backend_name, True, first_response_ms)
                     break
                 if self._interrupted:  # the caller cut the turn short: not a model failure
                     self.emit({"type": "done", "cost_usd": None, "ms": int((time.perf_counter() - started) * 1000)})
@@ -409,6 +411,7 @@ class Session:
                 if not outcome["acted"] and not self.closed and await self._next_backend(outcome["error"]):
                     continue
                 logger.error("turn failed session=%s backend=%s: %s", self.id, self.backend_name, outcome["error"][:300])
+                status.record_turn(self.backend_name, False)
                 emit_response({"type": "error", "message": "모델이 지금 답할 수 없어요. 잠시 후 다시 말씀해 주세요."})
                 self.emit({"type": "done", "cost_usd": None, "ms": int((time.perf_counter() - started) * 1000),
                            "first_response_ms": first_response_ms})
