@@ -477,6 +477,8 @@ def build_router(deps: LoopDeps, store: LoopStore | None = None) -> APIRouter:
         show_all = everyone and ("admin" in principal.roles or principal.roles & AGENT_ROLES)
         rows = [{**q, "action": data["actions"].get(q["action_id"], {})} for q in data["questions"].values()
                 if (status == "all" or q["status"] == status) and (show_all or q["asked_to"] == principal.user_id)]
+        # The thread already has a card or link question out, or answered: the loop does not ask it again (S5 ledger).
+        rows = [row for row in rows if status != "open" or link_questions.held_back(data, row["action"]) is None]
         return {"data": sorted(rows, key=lambda q: q["created_at"])}
 
     @router.post("/questions/{question_id}/asked")
