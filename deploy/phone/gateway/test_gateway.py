@@ -44,9 +44,11 @@ class FakeSpeech:
         self.heard = list(heard)
         self.spoken: list[str] = []
         self.voices: list = []
+        self.models: list = []  # the speech model each utterance asked for (None = gateway default)
 
-    async def transcribe(self, samples, rate) -> str:
+    async def transcribe(self, samples, rate, model=None) -> str:
         assert rate == gateway.VAD_RATE and len(samples) > 0
+        self.models.append(model)
         return self.heard.pop(0) if self.heard else ""
 
     async def synthesize(self, text: str, voice=None, speed=None):
@@ -812,3 +814,142 @@ def test_upload_turns_a_recording_into_text() -> None:
     bad = Socket(['{"type": "recording", "rate": 12345}'])
     asyncio.run(recording.receive_upload(bad, transcribe, gateway.PHANTOM_PHRASES))
     assert bad.sent[0]["type"] == "error"
+
+
+# --- "전사 방식": the app picks the speech-to-text model per call ------------------------------
+
+SIDECAR_MODELS = {"object": "list", "default": "sensevoice-ko", "data": [
+    {"id": "whisper-turbo", "name": "Whisper Large v3 Turbo", "task": "stt", "size_mb": 537, "disk_mb": 1003,
+     "languages": ["ko", "en"], "badges": [], "status": "installed", "license": "MIT",
+     "quality": {"label": "높음", "cer_clean": 0.05}, "speed": {"rtf": 0.2}},
+    {"id": "sensevoice-ko", "name": "SenseVoice Small", "task": "stt", "size_mb": 155, "languages": ["ko", "en"],
+     "badges": ["recommended", "fast"], "status": "installed"},
+    {"id": "parakeet-tdt-v3", "name": "Parakeet", "task": "stt", "size_mb": 464, "languages": ["en"],
+     "badges": ["english"], "status": "available"},
+    {"id": "supertonic-3", "name": "Supertonic 3", "task": "tts", "size_mb": 145, "languages": ["ko"],
+     "badges": ["recommended"], "status": "installed"},
+]}
+
+
+def test_stt_choices_lists_speech_to_text_models_with_the_call_default() -> None:
+    choices = gateway.stt_choices(SIDECAR_MODELS, "whisper-turbo", "ko")
+    assert [m["id"] for m in choices["models"]] == ["whisper-turbo", "sensevoice-ko", "parakeet-tdt-v3"]  # no TTS
+    assert choices["default"] == "whisper-turbo"  # the gateway's STT_MODEL, not the sidecar's default
+    assert choices["recommended"] == "sensevoice-ko"
+    turbo = choices["models"][0]
+    assert turbo["quality"]["label"] == "높음" and turbo["speed"]["rtf"] == 0.2 and turbo["disk_mb"] == 1003
+    assert "license" not in turbo  # only the fields the picker shows
+    assert choices["models"][2]["supports_language"] is False
+    english = gateway.stt_choices(SIDECAR_MODELS, "whisper-turbo", "en")
+    assert english["recommended"] == "sensevoice-ko" and english["models"][2]["supports_language"] is True
+
+
+def test_http_speech_uses_the_chosen_model_and_falls_back_to_the_default() -> None:
+    import httpx
+
+    asked: list = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/models":
+            return httpx.Response(200, json=SIDECAR_MODELS)
+        model = request.content.split(b'name="model"\r\n\r\n')[1].split(b"\r\n")[0].decode()
+        asked.append(model)
+        if model == "whisper-tiny":
+            return httpx.Response(409, json={"detail": "model whisper-tiny is not installed"})
+        return httpx.Response(200, json={"text": f"{model} 들었어요"})
+
+    async def run() -> None:
+        speech = gateway.HttpSpeech(gateway.Settings(stt_url="http://stt", stt_model="whisper-turbo", secretary_url="x"))
+        speech.client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        samples = np.zeros(1600, np.float32)
+        assert await speech.transcribe(samples, 16000) == "whisper-turbo 들었어요"
+        assert await speech.transcribe(samples, 16000, model="sensevoice-ko") == "sensevoice-ko 들었어요"
+        assert await speech.transcribe(samples, 16000, model="whisper-tiny") == "whisper-turbo 들었어요"
+        assert asked == ["whisper-turbo", "sensevoice-ko", "whisper-tiny", "whisper-turbo"]
+        listed = await gateway.gateway_settings(speech, '{"id": 7, "op": "stt.models"}')
+        assert listed["id"] == 7 and listed["ok"] is True and listed["data"]["default"] == "whisper-turbo"
+        assert await gateway.gateway_settings(speech, '{"id": 8, "op": "profile.get"}') is None  # relayed instead
+        assert await gateway.gateway_settings(speech, "not json") is None
+
+        class Down:
+            async def models(self):
+                raise httpx.ConnectError("down")
+        failed = await gateway.gateway_settings(Down(), '{"id": 9, "op": "stt.models"}')
+        assert failed["ok"] is False and failed["error"]["code"] == "unavailable"
+    asyncio.run(run())
+
+
+def test_app_prefs_choose_the_speech_model_per_call() -> None:
+    async def run() -> None:
+        speech, secretary = FakeSpeech(["메일 알려줘", "일정 알려줘", "할 일 알려줘"]), FakeSecretary({})
+        server, writer, received, collector, calls = await start_call(speech, secretary)
+        await wait_for(lambda: calls)
+        call = calls[0]
+
+        async def utterance() -> None:
+            await send(writer, LOUD, 20)
+            await send(writer, QUIET, 12)
+            await asyncio.sleep(0.1)
+
+        await utterance()
+        await wait_for(lambda: len(speech.models) == 1)
+        call._apply_prefs({"stt_model": "sensevoice-ko"})
+        await utterance()
+        await wait_for(lambda: len(speech.models) == 2)
+        call._apply_prefs({"stt_model": "../../etc"})  # junk: back to the gateway default
+        await utterance()
+        await wait_for(lambda: len(speech.models) == 3)
+        assert speech.models == [None, "sensevoice-ko", None]
+        call._apply_prefs({"stt_model": "whisper-tiny"})
+        call._apply_prefs({"stt_model": ""})
+        assert call.stt_model is None
+        collector.cancel()
+        server.close()
+    asyncio.run(run())
+
+
+def test_app_prefs_message_carries_the_speech_model() -> None:
+    class Socket:
+        request = None
+
+        def __init__(self) -> None:
+            self.messages = ['{"type": "prefs", "voice": 2, "stt_model": "sensevoice-ko", "token": "x"}']
+
+        async def recv(self):
+            return self.messages.pop(0)
+
+    payload = asyncio.run(gateway.WebSocketTransport(Socket()).receive())
+    assert payload == {"prefs": {"voice": 2, "stt_model": "sensevoice-ko"}}
+
+
+def test_upload_uses_the_model_the_app_chose() -> None:
+    import recording
+
+    class Socket:
+        def __init__(self, messages):
+            self.messages, self.sent = messages, []
+
+        async def send(self, text):
+            self.sent.append(json.loads(text))
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            if not self.messages:
+                raise StopAsyncIteration
+            return self.messages.pop(0)
+
+    tone = (0.3 * np.sin(np.arange(16000 * 3) * 0.07) * 32767).astype("<i2").tobytes()
+    used: list = []
+
+    async def transcribe(piece, rate, model=None):
+        used.append(model)
+        return "회의는 3시에 합니다"
+
+    for start, expected in (('{"type": "recording", "rate": 16000, "model": "sensevoice-ko"}', "sensevoice-ko"),
+                            ('{"type": "recording", "rate": 16000, "model": "../x"}', None),
+                            ('{"type": "recording", "rate": 16000}', None)):
+        socket = Socket([start, tone, '{"type": "end"}'])
+        asyncio.run(recording.receive_upload(socket, transcribe, gateway.PHANTOM_PHRASES))
+        assert socket.sent[-1]["type"] == "transcript" and used[-1] == expected

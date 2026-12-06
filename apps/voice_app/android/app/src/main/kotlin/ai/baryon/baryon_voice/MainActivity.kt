@@ -227,7 +227,8 @@ class MainActivity : FlutterActivity() {
                     val token = prefs().getString("token", "").orEmpty()
                     val path = call.argument<String>("path").orEmpty()
                     RecordService.lastPath = null
-                    RecordService.upload(prefs().getString("server", DEFAULT_SERVER).orEmpty(), token, path)
+                    RecordService.upload(prefs().getString("server", DEFAULT_SERVER).orEmpty(), token, path,
+                        call.argument<String>("sttModel").orEmpty())
                     result.success(true)
                 }
                 "fixAlerts" -> { fixAlerts(call.argument<String>("what").orEmpty()); result.success(true) }
@@ -237,7 +238,8 @@ class MainActivity : FlutterActivity() {
                         .put("earcons", call.argument<Boolean>("earcons") ?: true)
                         .put("voice", call.argument<Int>("voice") ?: 0)
                         .put("speed", call.argument<Double>("speed") ?: 1.05)
-                        .put("filter", call.argument<String>("filter") ?: "strict").toString()
+                        .put("filter", call.argument<String>("filter") ?: "strict")
+                        .put("stt_model", call.argument<String>("sttModel").orEmpty()).toString()
                     result.success(true)
                 }
                 "keepAwake" -> {

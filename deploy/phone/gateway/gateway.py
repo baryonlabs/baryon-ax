@@ -14,7 +14,9 @@ Environment:
     GATEWAY_LISTEN            host:port for AudioSocket (default 0.0.0.0:9092)
     STT_URL, STT_API_KEY      the speech sidecar (deploy/stt)
     STT_MODEL                 dictation model for calls (default whisper-turbo: phone audio is 8 kHz,
-                              and Whisper hears it far better than SenseVoice)
+                              and Whisper hears it far better than SenseVoice). The voice app may pick
+                              another installed model per call ("전사 방식"); unknown or missing models
+                              fall back to this one.
     SECRETARY_URL, SECRETARY_API_KEY, SECRETARY_OWNER
     VAD_MODEL                 silero_vad.onnx path (default /models/silero_vad.onnx)
     DENOISE_MODEL             GTCRN speech denoiser (default /models/gtcrn_simple.onnx; see voicefilter.py)
@@ -107,7 +109,7 @@ class Settings:
 # --- collaborators (real ones talk HTTP; tests pass fakes) -----------------------------------
 
 class Speech(Protocol):
-    async def transcribe(self, samples: np.ndarray, rate: int) -> str: ...
+    async def transcribe(self, samples: np.ndarray, rate: int, model: str | None = None) -> str: ...
     async def synthesize(self, text: str, voice: int | None = None, speed: float | None = None) -> tuple[np.ndarray, int]: ...
 
 
@@ -124,12 +126,31 @@ class HttpSpeech:
         self.settings = settings
         self.client = httpx.AsyncClient(timeout=60.0, headers={"Authorization": f"Bearer {settings.stt_key}"})
 
-    async def transcribe(self, samples: np.ndarray, rate: int) -> str:
-        response = await self.client.post(f"{self.settings.stt_url}/v1/audio/transcriptions",
-                                          files={"file": ("utterance.wav", to_wav(samples, rate), "audio/wav")},
-                                          data={"language": self.settings.language, "model": self.settings.stt_model})
+    async def transcribe(self, samples: np.ndarray, rate: int, model: str | None = None) -> str:
+        """Transcribe with the caller's model, or the gateway default. A model the sidecar does not know
+        or has not installed (404/409) falls back to the default instead of failing the utterance."""
+        chosen = model or self.settings.stt_model
+        audio = to_wav(samples, rate)
+
+        async def post(model_id: str) -> httpx.Response:
+            return await self.client.post(f"{self.settings.stt_url}/v1/audio/transcriptions",
+                                          files={"file": ("utterance.wav", audio, "audio/wav")},
+                                          data={"language": self.settings.language, "model": model_id})
+
+        response = await post(chosen)
+        if response.status_code in (404, 409) and chosen != self.settings.stt_model:
+            logger.warning("speech model %s unavailable (%d); using %s", chosen, response.status_code,
+                           self.settings.stt_model)
+            response = await post(self.settings.stt_model)
         response.raise_for_status()
         return str(response.json().get("text") or "").strip()
+
+    async def models(self) -> dict:
+        """The speech-to-text models the app can choose from ("전사 방식"), with the sidecar's measured
+        quality, size and speed, the default calls use, and the recommended one."""
+        response = await self.client.get(f"{self.settings.stt_url}/v1/models", timeout=10.0)
+        response.raise_for_status()
+        return stt_choices(response.json(), self.settings.stt_model, self.settings.language)
 
     async def synthesize(self, text: str, voice: int | None = None, speed: float | None = None):
         response = await self.client.post(f"{self.settings.stt_url}/v1/audio/speech", json={
@@ -137,6 +158,27 @@ class HttpSpeech:
             "speed": self.settings.speed if speed is None else speed, "language": self.settings.language})
         response.raise_for_status()
         return from_wav(response.content)
+
+
+STT_MODEL_ID = re.compile(r"^[a-z0-9][a-z0-9._-]{0,47}$")
+STT_MODEL_FIELDS = ("id", "name", "size_mb", "disk_mb", "memory_mb", "languages", "badges", "notes", "status",
+                    "quality", "speed", "phantom")
+
+
+def stt_choices(listing: dict, default: str, language: str) -> dict:
+    """Shape the sidecar's /v1/models for the app: speech-to-text models only, known fields only.
+    `default` is what a call uses when the app picks nothing (the gateway's STT_MODEL, which may differ
+    from the sidecar's own default); `recommended` is the catalog's recommended model."""
+    models = []
+    for item in listing.get("data") or []:
+        if not isinstance(item, dict) or item.get("task", "stt") != "stt" or not STT_MODEL_ID.match(str(item.get("id", ""))):
+            continue
+        model = {key: item[key] for key in STT_MODEL_FIELDS if key in item}
+        model["supports_language"] = language in (item.get("languages") or [])
+        models.append(model)
+    recommended = next((m["id"] for m in models if "recommended" in (m.get("badges") or []) and m["supports_language"]),
+                       default)
+    return {"default": default, "recommended": recommended, "language": language, "models": models}
 
 
 class HttpSecretary:
@@ -290,7 +332,8 @@ class WebSocketTransport:
             if command.get("type") == "dictate":
                 return {"dictate": bool(command.get("on"))}  # speech to text for the input box only
             if command.get("type") == "prefs":  # the caller's settings: earcons on/off, voice, speed
-                return {"prefs": {key: command[key] for key in ("earcons", "voice", "speed", "filter") if key in command}}
+                return {"prefs": {key: command[key] for key in ("earcons", "voice", "speed", "filter", "stt_model")
+                                  if key in command}}
             if command.get("type") == "typing":
                 return {"typing": True}  # the caller is on the keyboard: what the mic hears is key clicks
 
@@ -338,6 +381,7 @@ class Call:
         self.vad_speaking = False
         self.earcons_on = True
         self.voice: int | None = None   # the caller's choice from the app; None = server default
+        self.stt_model: str | None = None  # the app's "전사 방식"; None = STT_MODEL
         self.speed: float | None = None
         self.awaiting_answer = False  # a yes/no question is open: one-syllable answers ("네", "응") count
         self.audio = getattr(transport, "audio", True)
@@ -432,7 +476,7 @@ class Call:
             return
         samples = verdict.samples
         try:
-            text = await self.speech.transcribe(samples, VAD_RATE)
+            text = await self.speech.transcribe(samples, VAD_RATE, model=self.stt_model)
         except Exception:
             logger.exception("transcription failed")
             self.cue("error")
@@ -506,6 +550,12 @@ class Call:
             pass
         if prefs.get("filter") in FILTER_MODES:
             self.filter_mode = prefs["filter"]
+        if "stt_model" in prefs:
+            chosen = str(prefs["stt_model"] or "")
+            model = chosen if STT_MODEL_ID.match(chosen) else None  # "" or junk: the server default
+            if model != self.stt_model:
+                logger.info("call %s speech model: %s", self.id, model or f"default ({self.settings.stt_model})")
+            self.stt_model = model
 
     async def _dictate(self, on: bool) -> None:
         """The app's mic button in the text box: transcribe what was said and hand it back as text,
@@ -519,7 +569,7 @@ class Call:
         text = ""
         if len(audio) > self.rate // 4:
             try:
-                text = await self.speech.transcribe(resample(audio, self.rate, VAD_RATE), VAD_RATE)
+                text = await self.speech.transcribe(resample(audio, self.rate, VAD_RATE), VAD_RATE, model=self.stt_model)
             except Exception:
                 logger.exception("dictation failed")
         await self.transport.send_event({"type": "dictation", "text": text})
@@ -779,6 +829,23 @@ async def settings_request(client: httpx.AsyncClient, base_url: str, message: st
     return {"id": request_id, "ok": True, "data": response.json()}
 
 
+async def gateway_settings(speech: Any, message: str) -> dict | None:
+    """Settings requests the gateway answers itself instead of relaying to the secretary:
+    `stt.models`, the list behind the app's "전사 방식" picker. None means relay it."""
+    try:
+        request = json.loads(message)
+    except ValueError:
+        return None
+    if not isinstance(request, dict) or request.get("op") != "stt.models":
+        return None
+    try:
+        data = await speech.models()
+    except (httpx.HTTPError, ValueError):
+        logger.warning("could not list speech models", exc_info=True)
+        return relay_error("unavailable", "음성 인식 서버에 연결할 수 없어요.", "잠시 후 다시 시도해 주세요.", request.get("id"))
+    return {"id": request.get("id"), "ok": True, "data": data}
+
+
 NOTIFY_PATH = "/v1/voice/notify"
 UPLOAD_PATH = "/v1/voice/upload"
 IMAGE_TYPES = {"image/jpeg", "image/png", "image/webp"}
@@ -928,8 +995,10 @@ async def serve(settings: Settings | None = None) -> None:
                 return
             if websocket.request.path.split("?")[0] == SETTINGS_PATH:
                 async for message in websocket:  # the app's settings screen: request in, answer out
-                    await websocket.send(json.dumps(
-                        await settings_request(settings_client, settings.secretary_url, str(message)), ensure_ascii=False))
+                    answer = await gateway_settings(speech, str(message))
+                    if answer is None:
+                        answer = await settings_request(settings_client, settings.secretary_url, str(message))
+                    await websocket.send(json.dumps(answer, ensure_ascii=False))
                 return
             await new_call(WebSocketTransport(websocket)).run()
 
