@@ -442,7 +442,7 @@ class _Intro extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              '바리온 비서는 전화로 일을 받는 내 비서예요',
+              '슬라임은 전화로 일을 받는 내 비서예요',
               style: Theme.of(context).textTheme.titleSmall,
             ),
             const SizedBox(height: 4),

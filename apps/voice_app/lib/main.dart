@@ -14,7 +14,7 @@ import 'cards.dart';
 import 'face.dart';
 import 'secretary_page.dart';
 
-/// 바리온 비서: talk to your voice secretary hands-free, or type to it.
+/// 슬라임 (the Baryon voice app): talk to your voice secretary hands-free, or type to it.
 ///
 /// The call itself (microphone, speaker, Bluetooth, Android's call system) runs natively in
 /// Kotlin (android/app/src/main/kotlin/.../VoiceEngine.kt). This screen follows the layout the
@@ -186,7 +186,7 @@ class _BaryonVoiceAppState extends State<BaryonVoiceApp> {
       brightness: palette.brightness,
     );
     return MaterialApp(
-      title: '바리온 비서',
+      title: '슬라임',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(
         colorScheme: scheme,
@@ -1243,7 +1243,7 @@ class _CallScreenState extends State<CallScreen> {
                   contentPadding: EdgeInsets.zero,
                   leading: const Icon(Icons.add_to_home_screen),
                   title: const Text('홈 화면에 바로가기 추가'),
-                  subtitle: const Text('한 번 누르면 바로 비서에게 전화'),
+                  subtitle: const Text('한 번 누르면 바로 슬라임에게 전화'),
                   onTap: () async {
                     final messenger = ScaffoldMessenger.of(this.context);
                     Navigator.pop(context);
@@ -1553,7 +1553,7 @@ class _CallScreenState extends State<CallScreen> {
                     FloatingActionButton(
                       key: const Key('call'),
                       heroTag: 'call',
-                      tooltip: inCall ? '통화 종료' : '비서에게 전화',
+                      tooltip: inCall ? '통화 종료' : '슬라임에게 전화',
                       backgroundColor: inCall
                           ? scheme.error
                           : const Color(0xFF2E9E62),

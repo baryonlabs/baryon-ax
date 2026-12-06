@@ -136,6 +136,9 @@ docker compose -f docker-compose.bots.yml logs -f slack-bot
 - API 주소는 `SLACK_BOT_API_URL`(기본 `http://host.docker.internal:8000`, 같은 PC에서 띄운 API)이 `.env`의
   `BARYON_API_URL`보다 우선합니다. API도 `docker-compose.yml`로 띄웠다면 두 파일을 함께 쓰고
   `SLACK_BOT_API_URL=http://api:8000`으로 둡니다.
+- `docker-compose.yml`의 API는 기본으로 호스트 `127.0.0.1:8000`에만 열립니다. Docker Desktop(macOS·Windows)에서는
+  `host.docker.internal:8000`으로 그대로 닿지만, Linux에서는 닿지 않으니 두 파일을 함께 쓰고 `SLACK_BOT_API_URL=http://api:8000`으로
+  두거나 `API_BIND`를 봇이 닿는 주소(tailnet)로 바꿉니다.
 - 먼저 묻기 모드의 상태 파일은 `slack-bot-data` 볼륨(`/data`)에 남아 컨테이너를 다시 만들어도 이어집니다.
 - 다른 `.env`를 쓰려면 `SLACK_BOT_ENV_FILE=경로`. 같은 토큰으로 봇을 두 개 띄우지 마세요(먼저 묻기 글이 두 번 올라갑니다).
 
@@ -272,7 +275,7 @@ dev 모드(`AUTH_MODE=dev`, 토큰 없음)에서는 봇이 자기 신원 `X-User
 ([apps/secretary](../../apps/secretary))를 함께 띄워 두면, 비서의 주인이 슬랙에서 맡긴 일은 비서가 처리합니다.
 
 ```bash
-SECRETARY_URL=http://127.0.0.1:18603      # 음성 비서 서버
+SECRETARY_URL=http://127.0.0.1:18603      # 음성 비서 서버. 다른 PC의 비서면 그 PC의 tailnet 주소(공개 주소 금지)
 SECRETARY_API_KEY=...                     # 비서의 SECRETARY_API_KEY
 SECRETARY_SLACK_USERS=U0123ABCD           # 비서를 쓸 수 있는 슬랙 사용자 ID(쉼표로 여러 명). 비서는 이 사람의 메일·일정으로 일합니다
 # SECRETARY_ALL=true                      # 이 사용자들의 모든 멘션을 비서로 (기본: 일을 맡기는 말만)

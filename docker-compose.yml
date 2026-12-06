@@ -54,7 +54,7 @@ services:
       - ${DOCKER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock:ro
       - /proc:/host/proc:ro
     ports:
-      - "${BIND_HOST:-0.0.0.0}:${API_PORT:-8000}:8000"
+      - "${API_BIND:-${BIND_HOST:-127.0.0.1}}:${API_PORT:-8000}:8000"
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health')"]
       interval: 10s
@@ -69,7 +69,7 @@ services:
         VITE_OIDC_ISSUER: ${VITE_OIDC_ISSUER:-}
         VITE_OIDC_CLIENT_ID: ${VITE_OIDC_CLIENT_ID:-}
     ports:
-      - "${BIND_HOST:-0.0.0.0}:${WEB_PORT:-3001}:8080"
+      - "${WEB_BIND:-${BIND_HOST:-127.0.0.1}}:${WEB_PORT:-3001}:8080"
     depends_on:
       api:
         condition: service_healthy
@@ -84,7 +84,7 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-baryon}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me-before-production}
     ports:
-      - "${BIND_HOST:-0.0.0.0}:${POSTGRES_PORT:-5433}:5432"
+      - "${BIND_HOST:-127.0.0.1}:${POSTGRES_PORT:-5433}:5432"
     volumes:
       - postgres:/var/lib/postgresql/data
     healthcheck:
@@ -97,7 +97,7 @@ services:
     profiles: ["deps"]
     image: redis:7-alpine
     ports:
-      - "${BIND_HOST:-0.0.0.0}:${REDIS_PORT:-6379}:6379"
+      - "${BIND_HOST:-127.0.0.1}:${REDIS_PORT:-6379}:6379"
 
   # Vector index for document retrieval. Part of the default stack; it holds derived data only
   # (rebuild it any time with `docker compose exec api python -m baryon.reindex --recreate`).

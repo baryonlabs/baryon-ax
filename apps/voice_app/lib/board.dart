@@ -284,7 +284,7 @@ class _TaskBoardState extends State<TaskBoard> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        '바리온 비서',
+                        '슬라임',
                         style: Theme.of(context).textTheme.titleLarge?.copyWith(
                           fontWeight: FontWeight.w700,
                         ),

@@ -19,7 +19,7 @@ import java.util.Locale
 /**
  * The alarm screen: shown over the lock screen with the screen turned on, the way an alarm clock does.
  * Plain Android views (no Flutter engine to start), so it appears at once. 끄기 stops the sound;
- * 비서에게 전화 stops it and calls the secretary, for "깨웠으면 오늘 일정 알려 줘".
+ * 슬라임에게 전화 stops it and calls the secretary, for "깨웠으면 오늘 일정 알려 줘".
  */
 class AlarmActivity : Activity() {
     private var id: String? = null
@@ -71,7 +71,7 @@ class AlarmActivity : Activity() {
                 orientation = LinearLayout.VERTICAL
                 setPadding(0, px(48), 0, 0)
                 addView(button("끄기", Color.rgb(220, 60, 60)) { dismiss() })
-                addView(button("비서에게 전화", Color.rgb(40, 110, 220)) {
+                addView(button("슬라임에게 전화", Color.rgb(40, 110, 220)) {
                     dismiss()
                     startActivity(Intent(this@AlarmActivity, MainActivity::class.java)
                         .setAction(MainActivity.ACTION_CALL_SECRETARY).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))

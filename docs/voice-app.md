@@ -1,4 +1,7 @@
-# 바리온 비서: the Android app
+# 슬라임: the Android app
+
+슬라임 (formerly 바리온 비서, package `ai.baryon.baryon_voice`) is the app's name on the phone.
+The package id did not change, so a new build installs over the old one and keeps its settings.
 
 Call your [voice secretary](voice-secretary.md) from your phone. It is a real phone call
 as far as Android is concerned, so the car's Bluetooth hands-free, steering-wheel buttons and
@@ -14,7 +17,7 @@ Design rules: [voice-app-design.md](voice-app-design.md). Architecture in UML: [
 
 ## What it does
 
-- **One-tap call:** the **비서에게 전화** home-screen shortcut, or the green button. The call is
+- **One-tap call:** the **슬라임에게 전화** home-screen shortcut, or the green button. The call is
   a self-managed Telecom call (`CallConnectionService`), so Android routes audio to Bluetooth and shows it
   as a call. A foreground service keeps it going with the screen off.
 - **Clean audio:** the microphone uses the `VOICE_COMMUNICATION` source with the platform echo canceller,
@@ -53,9 +56,12 @@ GATEWAY_WS_LISTEN=0.0.0.0:9093
 GATEWAY_APP_TOKENS=<one or more device tokens, 24+ characters, comma-separated>
 ```
 
-Put HTTPS in front of it, for example a Cloudflare Tunnel or a reverse proxy with a certificate. The app
-uses `wss://<host>/v1/voice/call`. It allows plain `ws://` only to `127.0.0.1`, which you reach over USB
-with `adb reverse` during development.
+That is the listen address inside the container. Publish the port only on loopback and the server's
+tailnet address (`-p 127.0.0.1:9093:9093 -p <server-tailnet-ip>:9093:9093`), never on all interfaces.
+
+For a release build, put HTTPS in front of it, for example a reverse proxy with a certificate. The app then
+uses `wss://<host>/v1/voice/call`. Release builds allow plain `ws://` only to `127.0.0.1`, which you reach
+over USB with `adb reverse`. Debug builds also allow `ws://` to a tailnet address (below).
 
 ## Build and install
 
@@ -77,14 +83,23 @@ adb shell am start -n ai.baryon.baryon_voice/.MainActivity \
 For development without any network setup:
 
 ```bash
-adb reverse tcp:9093 tcp:9093   # the app's default server is ws://127.0.0.1:9093/v1/voice/call
+adb reverse tcp:9093 tcp:9093   # the default server of a release build is ws://127.0.0.1:9093/v1/voice/call
 ```
 
 Without USB, over a Tailscale or headscale tailnet (debug builds only):
 
 1. Publish the gateway's app port on the server's tailnet address as well, for example
    `-p <tailnet-ip>:9093:9093` next to `-p 127.0.0.1:9093:9093`. The device token is still required.
-2. In the app: Settings → server → `ws://<tailnet-ip>:9093/v1/voice/call`, or over USB once:
+2. Build the debug APK with the gateway as its default server, so a fresh install connects without typing
+   the address (the address is read at build time and never stored in the repository):
+
+   ```bash
+   VOICE_DEFAULT_SERVER="ws://<gateway-tailnet-ip>:9093/v1/voice/call" flutter build apk --debug
+   ```
+
+   Without `VOICE_DEFAULT_SERVER` the default stays `ws://127.0.0.1:9093/v1/voice/call`. A server saved in
+   서버 설정 always wins over the default. The device token is never built in; enter it in 서버 설정.
+3. Or, on an installed app: Settings → server → `ws://<tailnet-ip>:9093/v1/voice/call`, or over USB once:
    `adb shell am start -n ai.baryon.baryon_voice/.MainActivity --es server ws://<tailnet-ip>:9093/v1/voice/call`.
    A debug build can also type a test message:
    `adb shell "am start -n ai.baryon.baryon_voice/.MainActivity --es ask '이번 주 수요일 오후에 비는 시간 알려줘'"`
@@ -95,6 +110,26 @@ traffic is already encrypted by WireGuard. Release builds keep `wss://` everywhe
 `127.0.0.1`. To install a new debug build without USB, serve the APK on the tailnet address
 (`python3 -m http.server --bind <tailnet-ip>`) and open it in the phone's browser; it updates the installed app
 in place when both are signed with the same debug key.
+
+## App icon
+
+The launcher icon is generated with [flutter_launcher_icons](https://pub.dev/packages/flutter_launcher_icons)
+(a dev dependency; settings under `flutter_launcher_icons:` in `pubspec.yaml`). To apply a chosen design:
+
+1. Copy two 1024×1024 PNGs into `apps/voice_app/assets/icon/`:
+   - `slime.png`: the whole icon on its background (older launchers).
+   - `slime_foreground.png`: the character only, transparent background, kept inside the centre 66%
+     (the adaptive icon mask crops the rest). It is also used as the Android 13 themed (monochrome) icon.
+2. Set `adaptive_icon_background` in `pubspec.yaml` to the design's background colour.
+3. Run, then rebuild the APK:
+
+   ```bash
+   cd apps/voice_app
+   dart run flutter_launcher_icons   # rewrites android/app/src/main/res/mipmap-* and colors.xml
+   flutter build apk --debug
+   ```
+
+Some launchers cache icons; if the old one stays, remove the home-screen icon and add it again.
 
 ## Protocol
 
