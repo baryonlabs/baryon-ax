@@ -415,6 +415,26 @@ def test_earcons_mark_heard_question_and_interruption() -> None:
         assert 0.05 < len(sound) / 8000 < 0.5 and float(np.max(np.abs(sound))) <= 0.25  # short and quiet
 
 
+def test_a_new_request_on_a_quiet_line_is_not_an_interruption() -> None:
+    """The "heard" earcon sits in the playback queue for a moment. It used to make every utterance
+    count as barge-in: the gateway logged "interrupted" after each "heard" and cut its own cue."""
+    async def run() -> None:
+        speech, secretary = FakeSpeech(["", "너는 누구야?"]), FakeSecretary({})
+        server, writer, received, collector, calls = await start_call(speech, secretary)
+        call = calls[0]
+        await wait_for(lambda: not call.playing and call.queue.empty() and not call.agent_busy, timeout=5)
+        await asyncio.sleep(1.6)  # past the echo window of the greeting
+        cued: list[str] = []
+        original = call.cue
+        call.cue = lambda name: (cued.append(name), original(name))
+        await call._handle_text("너는 누구야?", typed=False)
+        assert secretary.turns == ["너는 누구야?"]
+        assert cued == ["heard"] and secretary.interrupted == 0
+        collector.cancel()
+        server.close()
+    asyncio.run(run())
+
+
 def test_thinking_ticks_only_while_working_in_silence() -> None:
     async def run() -> None:
         never_done = [{"type": "activity", "id": "a", "tool": "Bash", "label": "확인"}]

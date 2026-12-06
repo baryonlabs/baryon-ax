@@ -30,6 +30,8 @@ Environment:
     SECRETARY_MAX_SESSIONS concurrent conversations (default 2)
     SECRETARY_IDLE_SECONDS close idle conversations after this long (default 900)
     SECRETARY_LOG_TEXT     1 to also log what was said (off by default; logs.py)
+    SECRETARY_B300_URL/_MODEL, SECRETARY_4090_URL/_MODEL, SECRETARY_USE_OPENROUTER=1 + OPENROUTER_API_KEY
+                           model backends for the conversation, tried in that order (backends.py)
 """
 
 from __future__ import annotations
@@ -53,6 +55,7 @@ from . import logs
 from .capabilities import capability_schema
 from .execution_broker import ExecutionBroker, Operation
 from .execution_routes import make_router
+from .backends import backends_from_env
 from .goals import Goal, GoalManager
 from .notify import Notifier, public
 from .profile import Profile
@@ -376,6 +379,8 @@ async def start(body: StartBody, request: Request, authorization: str | None = H
     brain = profile.conversation_brain(MODEL) if profile is not None else {"model": MODEL}
     if brain.get("effort"):
         extra.update(effort=brain["effort"], fallback=brain["fallback"])
+    # B300 -> 4090 -> OpenRouter when configured (backends.py); read per session so tests can set the env.
+    extra.setdefault("backends", backends_from_env())
     session = Session(client_factory, owner=body.owner, cwd=CWD, model=brain["model"], mcp_names=mcp_names,
                       caller=caller, **extra, **session_kwargs)
     try:
@@ -384,7 +389,8 @@ async def start(body: StartBody, request: Request, authorization: str | None = H
         logger.exception("cannot start the agent")
         raise HTTPException(503, f"cannot start the agent: {type(error).__name__}") from error
     sessions[session.id] = session
-    return {"id": session.id, "model": brain["model"]}
+    backend = session.backends[session.backend] if session.backends else None
+    return {"id": session.id, "model": backend.model if backend else brain["model"]}
 
 
 @app.post("/v1/sessions/{session_id}/turn")

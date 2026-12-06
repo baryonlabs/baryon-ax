@@ -463,6 +463,9 @@ class Call:
             await self.transport.send_event({"type": "ignored", "reason": "fragment"})
             return
         self.awaiting_answer = False
+        # Decide before the "heard" earcon goes into the queue: that earcon alone made every utterance
+        # look like barge-in, logged "interrupted" and cut its own cue off.
+        busy = self.playing or self.agent_busy or not self.queue.empty()
         if not typed and PHANTOM_PHRASES.match(text.strip()):
             logger.info("call %s dropped a %d char phantom transcript", self.id, len(text))
             await self.transport.send_event({"type": "phantom", "text": text})
@@ -480,7 +483,7 @@ class Call:
             await self.interrupt()
             return
         # The newest thing the caller said wins: stop talking and drop the old answer first.
-        if self.playing or self.agent_busy or not self.queue.empty():
+        if busy:
             await self.interrupt()
         self.agent_busy = True
         self.chunker = SentenceChunker()
