@@ -53,7 +53,7 @@ A side effect asks first:
    PHONE_BIND=<server tailnet IP>              # SIP must never face the internet
    PHONE_EXTERNAL_ADDRESS=<server tailnet IP>  # the address put in SDP for the phone's audio
    PHONE_DOCKER_NET=<docker network subnet>    # only the container network, never the phone's Wi-Fi range
-   SECRETARY_URL=http://<workstation tailnet IP>:8765
+   SECRETARY_URL=http://<workstation tailnet IP>:18603
    SECRETARY_API_KEY=<same key as the secretary>
    ```
 

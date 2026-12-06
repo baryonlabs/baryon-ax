@@ -67,7 +67,7 @@ class _AlertsSettingsState extends State<AlertsSettings>
       'request': jsonEncode({
         'op': 'notify.add',
         'title': alarm ? '알람 테스트' : '알림 테스트',
-        'text': alarm ? '화면이 켜지고 끌 때까지 울려요.' : '비서 알림이 이렇게 와요.',
+        'text': alarm ? '화면이 켜지고 끌 때까지 울려요.' : '슬라임 알림이 이렇게 와요.',
         'when': alarm
             ? '0.25'
             : null, // 15 seconds: time to turn the screen off and see it wake
@@ -111,7 +111,7 @@ class _AlertsSettingsState extends State<AlertsSettings>
         SwitchListTile(
           key: const Key('alerts'),
           contentPadding: EdgeInsets.zero,
-          title: const Text('비서 알림 받기'),
+          title: const Text('슬라임 알림 받기'),
           subtitle: Text(
             on
                 ? (state['connected'] == true
@@ -153,7 +153,7 @@ class _AlertsSettingsState extends State<AlertsSettings>
           Padding(
             padding: const EdgeInsets.only(top: 6),
             child: Text(
-              message ?? '비서에게 "내일 7시에 깨워 줘", "3시에 회의 알려 줘"라고 말하면 여기로 와요.',
+              message ?? '슬라임에게 "내일 7시에 깨워 줘", "3시에 회의 알려 줘"라고 말하면 여기로 와요.',
               style: small,
             ),
           ),

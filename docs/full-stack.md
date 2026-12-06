@@ -137,6 +137,8 @@ OLLAMA_HOST_URL=http://host.docker.internal:11435 \
 - Langfuse: `http://localhost:3000`
 - Postgres: `localhost:5433`
 - Redis: `localhost:6379`
+- 기본 Compose 포트(API, 웹, Postgres, Redis)는 `127.0.0.1`에만 열립니다. 다른 기기에서 쓰려면 tailnet 주소로만 여세요.
+  API만 `API_BIND`, 웹만 `WEB_BIND`, 넷 다 `BIND_HOST`로 바꿉니다(예: `API_BIND=<서버 tailnet IP>`). `0.0.0.0`은 LAN 전체에 엽니다.
 - Qdrant: `localhost:6333` (대시보드 `:6333/dashboard`). 인증이 없어 기본은 `127.0.0.1`에만 엽니다. 다른 주소로 열려면 `QDRANT_BIND_HOST`를 바꿉니다. gRPC 포트(6334)는 API가 쓰지 않아 열지 않습니다
 
 종료:

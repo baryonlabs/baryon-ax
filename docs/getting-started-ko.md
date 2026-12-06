@@ -12,7 +12,7 @@
 MCP 연결 요약("MCP는 뭐가 연결돼 있어?"에 대한 답):
 - 밖으로 제공: Baryon AX MCP 서버(`POST /mcp`) 도구 search_documents, ask, list_knowledge_gaps, suggest_questions, record_answer, publish_answer, crawl_site(웹사이트 크롤링).
 - 음성 비서가 쓰는 MCP 연결: baryon-ax(사내 지식), goals(목표 에이전트), memory(기억), phone(알림·알람), screen(화면 카드), slack(슬랙), DureClaw(다른 머신·카카오톡), 사내 할 일, gog(메일·일정).
-- 켜고 끄기: 앱 설정 > 비서에게 알려 주기 > 연결(MCP). 실제 연결 목록은 설치마다 다름.
+- 켜고 끄기: 앱 설정 > 슬라임에게 알려 주기 > 연결(MCP). 실제 연결 목록은 설치마다 다름.
 - 별도로 SaaS 커넥터 레이어(`/v1/connectors`, Slack·SAP 등)는 1단계(목록·도구 검색)만 구현되어 있음.
 
 ## 한 줄 소개
@@ -255,7 +255,7 @@ MCP(Model Context Protocol)는 AI가 외부 도구를 쓰는 표준입니다. Ba
 | 사내 할 일 관리 | 할 일 조회·생성 |
 | 메일·일정 (gog) | Gmail 검색·읽기·보내기, Google 캘린더 조회·빈 시간·일정 등록 |
 
-- 어떤 MCP를 켤지는 앱 설정의 '비서에게 알려 주기 > 연결(MCP)'에서 고릅니다. 실제로 연결된 목록은 설치마다 다릅니다.
+- 어떤 MCP를 켤지는 앱 설정의 '슬라임에게 알려 주기 > 연결(MCP)'에서 고릅니다. 실제로 연결된 목록은 설치마다 다릅니다.
 - 읽기만 하는 도구는 바로 쓰고, 무언가를 바꾸거나 보내는 도구는 확인을 받습니다.
 
 ## 이렇게 물어보세요

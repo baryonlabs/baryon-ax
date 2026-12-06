@@ -4,6 +4,8 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+val USB_TUNNEL_SERVER = "ws://127.0.0.1:9093/v1/voice/call"
+
 android {
     namespace = "ai.baryon.baryon_voice"
     compileSdk = flutter.compileSdkVersion
@@ -23,9 +25,24 @@ android {
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        buildConfigField("String", "DEFAULT_SERVER", "\"$USB_TUNNEL_SERVER\"")
+    }
+
+    buildFeatures {
+        buildConfig = true
     }
 
     buildTypes {
+        // Server address used until one is saved in 서버 설정. Release builds keep the USB tunnel
+        // (`adb reverse tcp:9093 tcp:9093`), the only plain ws:// address their network policy allows.
+        // Debug builds may point at a gateway on your tailnet instead, without putting the address in
+        // the repository: VOICE_DEFAULT_SERVER=ws://<gateway-tailnet-ip>:9093/v1/voice/call flutter build apk --debug
+        debug {
+            val server = System.getenv("VOICE_DEFAULT_SERVER")?.trim().orEmpty()
+                .ifEmpty { USB_TUNNEL_SERVER }
+            require(Regex("^wss?://[^\"\\\\\\s]+$").matches(server)) { "VOICE_DEFAULT_SERVER must be a ws:// or wss:// URL" }
+            buildConfigField("String", "DEFAULT_SERVER", "\"$server\"")
+        }
         release {
             // TODO: Add your own signing config for the release build.
             // Signing with the debug keys for now, so `flutter run --release` works.
