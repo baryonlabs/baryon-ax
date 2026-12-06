@@ -738,4 +738,83 @@ void main() {
       expect(find.text('사용자 승인이 필요해요. 화면의 승인 요청을 확인해 주세요.'), findsWidgets);
     },
   );
+
+  testWidgets(
+    'the call button floats at the top left, 56 dp, clear of the status chip, connection row and face',
+    (tester) async {
+      tester.view.physicalSize = const Size(1080, 2200);
+      tester.view.devicePixelRatio = 2.75;
+      tester.view.padding = const FakeViewPadding(
+        top: 110,
+      ); // status bar / notch
+      addTearDown(tester.view.reset);
+      await open(tester);
+      final call = find.byKey(const Key('call'));
+      final button = tester.getRect(call);
+      expect(button.width, greaterThanOrEqualTo(56));
+      expect(button.height, greaterThanOrEqualTo(56));
+      expect(button.left, lessThan(40));
+      expect(
+        button.top,
+        greaterThanOrEqualTo(110 / 2.75),
+      ); // below the status bar
+      expect(button.top, lessThan(200));
+      expect(
+        tester.getSemantics(call),
+        matchesSemantics(
+          tooltip: '슬라임에게 전화',
+          isButton: true,
+          hasTapAction: true,
+          isEnabled: true,
+          hasEnabledState: true,
+          isFocusable: true,
+          hasFocusAction: true,
+        ),
+      );
+      for (final other in [
+        find.byKey(const Key('connection-bar')),
+        find.byKey(const Key('settings')),
+        find.byKey(const Key('face')),
+      ]) {
+        expect(
+          button.overlaps(tester.getRect(other)),
+          isFalse,
+          reason: '$other',
+        );
+      }
+
+      await tester.tap(call);
+      await tester.pump();
+      expect(methods(), contains('start'));
+      await emit(tester, {'type': 'state', 'state': 'connecting'});
+      expect(find.byKey(const Key('call-connecting')), findsOneWidget);
+      await emit(tester, {'type': 'state', 'state': 'connected'});
+      expect(find.byIcon(Icons.call_end), findsOneWidget);
+      final inCall = tester.getRect(call);
+      expect(inCall.topLeft, button.topLeft); // same place in a call
+      for (final other in [
+        find.byKey(const Key('mic-button-ring')),
+        find.byKey(const Key('face')),
+      ]) {
+        expect(
+          inCall.overlaps(tester.getRect(other)),
+          isFalse,
+          reason: '$other',
+        );
+      }
+
+      // Dragged somewhere else, it stays there and the spot is remembered.
+      await tester.drag(
+        find.byKey(const Key('call-drag')),
+        const Offset(120, 300),
+      );
+      await tester.pump();
+      final moved = tester.getRect(call);
+      expect(moved.left, greaterThan(button.left + 80));
+      expect(moved.top, greaterThan(button.top + 200));
+      final saved = await SharedPreferences.getInstance();
+      expect(saved.getDouble('callButtonX'), isNotNull);
+      expect(saved.getDouble('callButtonY'), isNotNull);
+    },
+  );
 }

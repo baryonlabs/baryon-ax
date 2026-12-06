@@ -537,6 +537,86 @@ class _CallScreenState extends State<CallScreen> {
     );
   }
 
+  /// Where the call button sits: top left, under the top bar and the connection row, unless dragged.
+  static const callButtonHome = Offset(12, 92);
+  static const callButtonBox = 64.0; // a 56 dp button plus the connecting ring
+  Offset? callButtonPosition;
+
+  Future<void> loadCallButtonPosition() async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      final x = p.getDouble('callButtonX'), y = p.getDouble('callButtonY');
+      if (x != null && y != null && mounted) {
+        setState(() => callButtonPosition = Offset(x, y));
+      }
+    } catch (_) {}
+  }
+
+  Future<void> saveCallButtonPosition() async {
+    final position = callButtonPosition;
+    if (position == null) return;
+    try {
+      final p = await SharedPreferences.getInstance();
+      await p.setDouble('callButtonX', position.dx);
+      await p.setDouble('callButtonY', position.dy);
+    } catch (_) {}
+  }
+
+  /// One floating button that calls 슬라임 (green) or hangs up (red); a ring turns while it connects.
+  Widget floatingCallButton(BoxConstraints box, ColorScheme scheme) {
+    final position = callButtonPosition ?? callButtonHome;
+    final clamped = Offset(
+      position.dx
+          .clamp(0, math.max(0, box.maxWidth - callButtonBox))
+          .toDouble(),
+      position.dy
+          .clamp(0, math.max(0, box.maxHeight - callButtonBox))
+          .toDouble(),
+    );
+    final connecting = line == Line.connecting;
+    return Positioned(
+      left: clamped.dx,
+      top: clamped.dy,
+      child: GestureDetector(
+        key: const Key('call-drag'),
+        onPanUpdate: (drag) =>
+            setState(() => callButtonPosition = clamped + drag.delta),
+        onPanEnd: (_) => saveCallButtonPosition(),
+        child: SizedBox.square(
+          dimension: callButtonBox,
+          child: Stack(
+            alignment: Alignment.center,
+            children: [
+              if (connecting)
+                const SizedBox.square(
+                  dimension: callButtonBox,
+                  child: CircularProgressIndicator(
+                    key: Key('call-connecting'),
+                    strokeWidth: 3,
+                  ),
+                ),
+              FloatingActionButton(
+                key: const Key('call'),
+                heroTag: 'call',
+                tooltip: connecting
+                    ? '연결하는 중'
+                    : inCall
+                    ? '통화 종료'
+                    : '슬라임에게 전화',
+                backgroundColor: inCall
+                    ? scheme.error
+                    : const Color(0xFF2E9E62),
+                foregroundColor: Colors.white,
+                onPressed: connecting ? null : toggleCall,
+                child: Icon(inCall ? Icons.call_end : Icons.call),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   bool get open => inCall || line == Line.typing;
   ViewPrefs get prefs => widget.prefs;
 
@@ -555,6 +635,7 @@ class _CallScreenState extends State<CallScreen> {
     loadConfig();
     checkRecording();
     connection.start();
+    loadCallButtonPosition();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) checkForUpdate(context);
     });
@@ -1557,8 +1638,8 @@ class _CallScreenState extends State<CallScreen> {
                       Stack(children: [floatingFace(box)]),
                 ),
               ),
-            // Floating call controls, out of the conversation's way.
-            if (!keyboard)
+            // Speaker and mute float at the bottom right during a call.
+            if (!keyboard && inCall)
               Positioned(
                 right: 12,
                 bottom: 8,
@@ -1601,22 +1682,17 @@ class _CallScreenState extends State<CallScreen> {
                           ),
                         ),
                       ),
-                      const SizedBox(height: 8),
                     ],
-                    FloatingActionButton(
-                      key: const Key('call'),
-                      heroTag: 'call',
-                      tooltip: inCall ? '통화 종료' : '슬라임에게 전화',
-                      backgroundColor: inCall
-                          ? scheme.error
-                          : const Color(0xFF2E9E62),
-                      foregroundColor: Colors.white,
-                      onPressed: line == Line.connecting ? null : toggleCall,
-                      child: Icon(inCall ? Icons.call_end : Icons.call),
-                    ),
                   ],
                 ),
               ),
+            // The call button floats at the top left (drag it anywhere; the spot is remembered).
+            Positioned.fill(
+              child: LayoutBuilder(
+                builder: (context, box) =>
+                    Stack(children: [floatingCallButton(box, scheme)]),
+              ),
+            ),
           ],
         ),
       ),
@@ -2093,7 +2169,7 @@ class _EmptyHint extends StatelessWidget {
             Text(
               inCall
                   ? '듣고 있어요. 편하게 말씀하세요.'
-                  : '오른쪽 아래 버튼으로 전화하거나,\n아래에 입력해 보세요.',
+                  : '왼쪽 위 초록 버튼으로 전화하거나,\n아래에 입력해 보세요.',
               textAlign: TextAlign.center,
               style: TextStyle(color: scheme.onSurfaceVariant),
             ),
