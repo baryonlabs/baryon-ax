@@ -42,13 +42,13 @@ object Alerts {
 
     fun channels(context: Context) {
         val manager = context.getSystemService(NotificationManager::class.java)
-        manager.createNotificationChannel(NotificationChannel(ALERT_CHANNEL, "비서 알림", NotificationManager.IMPORTANCE_HIGH).apply {
-            description = "비서가 알려 주는 일: 예약한 알림, 끝난 작업"
+        manager.createNotificationChannel(NotificationChannel(ALERT_CHANNEL, "슬라임 알림", NotificationManager.IMPORTANCE_HIGH).apply {
+            description = "슬라임이 알려 주는 일: 예약한 알림, 끝난 작업"
             enableVibration(true)
             setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION),
                 AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION).build())
         })
-        manager.createNotificationChannel(NotificationChannel(ALARM_CHANNEL, "비서 알람", NotificationManager.IMPORTANCE_HIGH).apply {
+        manager.createNotificationChannel(NotificationChannel(ALARM_CHANNEL, "슬라임 알람", NotificationManager.IMPORTANCE_HIGH).apply {
             description = "깨우기처럼 놓치면 안 되는 알림: 화면을 켜고 끌 때까지 울려요"
             setSound(null, null) // the alarm sound is played by Alerts itself, looping, on the alarm stream
             enableVibration(false)
@@ -63,7 +63,7 @@ object Alerts {
             PendingIntent.FLAG_IMMUTABLE)
         val builder = Notification.Builder(context, if (alarm) ALARM_CHANNEL else ALERT_CHANNEL)
             .setSmallIcon(android.R.drawable.ic_popup_reminder)
-            .setContentTitle(title.ifBlank { "비서 알림" })
+            .setContentTitle(title.ifBlank { "슬라임 알림" })
             .setContentText(text)
             .setStyle(Notification.BigTextStyle().bigText(text))
             .setAutoCancel(true)

@@ -44,7 +44,7 @@ class MainActivity : FlutterActivity() {
         askIfDebug(intent)
     }
 
-    /** "비서에게 전화" from the home screen or the icon's long-press menu: one tap, the call starts. */
+    /** "슬라임에게 전화" from the home screen or the icon's long-press menu: one tap, the call starts. */
     private fun callIfAsked(intent: Intent?) {
         if (intent?.action != ACTION_CALL_SECRETARY || VoiceEngine.isRunning) return
         intent.action = Intent.ACTION_MAIN // not again on rotation
@@ -93,7 +93,7 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    /** Ask the launcher to put a "비서에게 전화" icon on the home screen (the system shows a confirmation). */
+    /** Ask the launcher to put a "슬라임에게 전화" icon on the home screen (the system shows a confirmation). */
     private fun pinShortcut(): Boolean {
         val manager = getSystemService(ShortcutManager::class.java) ?: return false
         if (!manager.isRequestPinShortcutSupported) return false
@@ -300,8 +300,9 @@ class MainActivity : FlutterActivity() {
     }
 
     companion object {
-        // Development default: `adb reverse tcp:9093 tcp:9093` forwards this to the gateway over USB.
-        const val DEFAULT_SERVER = "ws://127.0.0.1:9093/v1/voice/call"
+        // Until 서버 설정 saves one. Release: the USB tunnel (`adb reverse tcp:9093 tcp:9093`).
+        // Debug: VOICE_DEFAULT_SERVER at build time, for example the tailnet gateway (see docs/voice-app.md).
+        const val DEFAULT_SERVER = BuildConfig.DEFAULT_SERVER
         const val ACTION_CALL_SECRETARY = "ai.baryon.baryon_voice.CALL_SECRETARY"
     }
 }

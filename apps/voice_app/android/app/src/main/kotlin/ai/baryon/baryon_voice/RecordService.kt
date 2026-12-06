@@ -125,8 +125,8 @@ class RecordService : Service() {
         val minutes = seconds.toInt() / 60
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-            .setContentTitle("비서가 녹음 중")
-            .setContentText(if (seconds > 0) "${minutes}분 ${seconds.toInt() % 60}초 · 멈추면 글로 옮겨 비서에게 보내요" else "멈추면 글로 옮겨 비서에게 보내요")
+            .setContentTitle("슬라임이 녹음 중")
+            .setContentText(if (seconds > 0) "${minutes}분 ${seconds.toInt() % 60}초 · 멈추면 글로 옮겨 슬라임에게 보내요" else "멈추면 글로 옮겨 슬라임에게 보내요")
             .setContentIntent(open)
             .setOngoing(true)
             .setOnlyAlertOnce(true)

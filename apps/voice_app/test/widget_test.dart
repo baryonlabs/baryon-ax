@@ -434,7 +434,7 @@ void main() {
     },
   );
 
-  testWidgets('비서에게 알려 주기: profile, memories and MCP from the phone', (
+  testWidgets('슬라임에게 알려 주기: profile, memories and MCP from the phone', (
     tester,
   ) async {
     tester.view.physicalSize = const Size(1080, 7000);

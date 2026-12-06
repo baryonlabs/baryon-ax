@@ -150,16 +150,30 @@ your own workstation or Mac mini. It never runs in the shared server stack.
 ```bash
 cd apps/secretary
 uv venv && uv pip install -r requirements.txt
+cd ../..
 SECRETARY_API_KEY=$(openssl rand -hex 24) \
 SECRETARY_CWD=~/code/your-repo \
 SECRETARY_MCP=dureclaw,baryon-todo \
-uv run uvicorn secretary.server:app --host 127.0.0.1 --port 8765
+scripts/run_secretary.sh
 ```
+
+`scripts/run_secretary.sh` listens on `127.0.0.1:18603` (`SECRETARY_HOST`, `SECRETARY_PORT`). That is enough
+when every caller is on the same machine. When the Slack bot, the API or a phone gateway runs on another
+machine, bind the tailnet address instead. The script refuses `0.0.0.0`, which would also open the
+secretary to the LAN or a public Wi-Fi:
+
+```bash
+SECRETARY_HOST="$(tailscale ip -4)" scripts/run_secretary.sh
+```
+
+uvicorn listens on one address. Once the secretary is on the tailnet address, callers on the same machine
+must use that address too: a phone gateway container that used `http://host.docker.internal:18603`
+needs `SECRETARY_URL=http://<this machine's tailnet ip>:18603`. Change both at the same time.
 
 Then point the Baryon AX API at it. Set these in the API's `.env`:
 
 ```
-SECRETARY_URL=http://<workstation>:8765     # reach it over your tailnet or VPN, never the internet
+SECRETARY_URL=http://<workstation>:18603    # reach it over your tailnet or VPN, never the internet
 SECRETARY_API_KEY=<the same key>
 SECRETARY_OWNERS=<your Baryon AX user id>    # only these users can talk to it
 ```

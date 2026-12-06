@@ -130,13 +130,13 @@ class NotifyService : Service() {
     private fun waiting(text: String): Notification {
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(NotificationChannel(CHANNEL, "알림 연결", NotificationManager.IMPORTANCE_MIN).apply {
-            description = "비서 알림을 받으려고 서버와 연결을 유지해요"
+            description = "슬라임 알림을 받으려고 서버와 연결을 유지해요"
             setShowBadge(false)
         })
         val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_popup_reminder)
-            .setContentTitle("비서 알림")
+            .setContentTitle("슬라임 알림")
             .setContentText(text)
             .setContentIntent(open)
             .setOngoing(true)

@@ -9,7 +9,7 @@ import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
 /**
- * The "비서에게 알려 주기" screen talks to the secretary through the gateway's settings channel
+ * The "슬라임에게 알려 주기" screen talks to the secretary through the gateway's settings channel
  * (/v1/voice/settings, same device token as calls). One short WebSocket per request: open,
  * send, take the answer, close. The secretary's own key stays on the server.
  */
