@@ -22,6 +22,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import uuid
@@ -29,12 +30,35 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
+import httpx
 from fastapi import APIRouter, Header, HTTPException, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from . import loop, ontology_merge, thread_understanding
+from . import link_questions, loop, ontology_merge, thread_understanding
 from .loop import CERTIFIED, DRAFT, VERIFIED, LoopError, LoopStore
+
+logger = logging.getLogger("baryon.loop_api")
+
+# A chunk whose extraction fails is read again next round; after this many failed attempts it is given up (recorded
+# in read_progress[...]["failed"] and in the round summary) so one bad chunk cannot block its document forever.
+MAX_CHUNK_ATTEMPTS = 3
+
+
+def model_unavailable(error: BaseException) -> bool:
+    """The model backend did not answer: transport errors (connect, read, timeout) or HTTP 5xx / 429 from the
+    gateway. Such a failure says nothing about the chunk, so it never counts toward MAX_CHUNK_ATTEMPTS and the round
+    stops reading. Anything else (a 200 whose body does not parse or validate, another 4xx) is about this chunk."""
+    if isinstance(error, httpx.HTTPStatusError):
+        status = error.response.status_code
+        return status >= 500 or status == 429
+    return isinstance(error, (httpx.TransportError, TimeoutError, ConnectionError))
+
+
+def error_brief(error: BaseException) -> str:
+    """Exception type and a short one-line message, for logs and the round summary (never the prompt or chunk)."""
+    message = " ".join(str(error).split())[:160]
+    return f"{type(error).__name__}: {message}" if message else type(error).__name__
 
 
 @dataclass
@@ -84,6 +108,12 @@ class MergeBody(BaseModel):
     thread: ThreadBody | None = None
     use_model: bool = True                           # false: rules only (same-as and the thread reading)
     dry_run: bool = False                            # the change set without writing it
+
+
+class LinkQuestionStateBody(BaseModel):
+    understanding: dict[str, Any]
+    question: dict[str, Any]
+    status: str = Field(pattern="^(asked|answered|expired)$")
 
 
 class RoundBody(BaseModel):
@@ -199,6 +229,33 @@ def build_router(deps: LoopDeps, store: LoopStore | None = None) -> APIRouter:
                         messages=len(body.messages), decisions=len(result["decisions"]), dropped=result["dropped"])
         return result
 
+    @router.post("/threads/link-question")
+    async def link_question(body: MergeBody, x_user_id: str | None = Header(None), x_organization_id: str | None = Header(None),
+                            x_roles: str | None = Header(None)) -> dict:
+        """Read-only S5 selector: proposal plus ranked reasons; it never posts to Slack."""
+        principal = who(x_user_id, x_organization_id, x_roles)
+        if body.understanding is not None:
+            result = body.understanding
+        elif body.thread is not None:
+            complete = deps.complete if body.use_model and deps.model_ready() else None
+            result = await thread_understanding.understand(body.thread.model_dump(), complete)
+        else:
+            raise HTTPException(422, "understanding or thread is required")
+        claims, relations, _types = ontology_merge.items_from_understanding(result)
+        before = store.load(principal.organization_id)
+        same_as = await ontology_merge.same_as_for(before, ontology_merge.labels_of(claims, relations), None)
+        changes = ontology_merge.merge(before, claims, relations, same_as=same_as, write=False).to_dict()
+        return link_questions.select(result, changes, before)
+
+    @router.post("/threads/link-question/state")
+    async def link_question_state(body: LinkQuestionStateBody, x_user_id: str | None = Header(None),
+                                  x_organization_id: str | None = Header(None), x_roles: str | None = Header(None)) -> dict:
+        """Router/card and loop use this same state transition; delivery remains outside this API."""
+        principal = who(x_user_id, x_organization_id, x_roles)
+        if "admin" not in principal.roles and not principal.roles & AGENT_ROLES:
+            raise HTTPException(403, "Administrator or agent role required")
+        return store.update(principal.organization_id, lambda data: link_questions.record(data, body.understanding, body.question, body.status))
+
     @router.post("/threads/merge")
     async def merge_thread(body: MergeBody, x_user_id: str | None = Header(None), x_organization_id: str | None = Header(None),
                            x_roles: str | None = Header(None)) -> dict:
@@ -223,10 +280,12 @@ def build_router(deps: LoopDeps, store: LoopStore | None = None) -> APIRouter:
         def change(data: dict) -> ontology_merge.ChangeSet:
             return ontology_merge.merge(data, claims, relations, same_as=same_as, write=not body.dry_run)
 
-        changes = change(store.load(principal.organization_id)) if body.dry_run else store.update(principal.organization_id, change)
+        before = store.load(principal.organization_id)
+        changes = change(before) if body.dry_run else store.update(principal.organization_id, change)
+        selector = link_questions.select(result, changes.to_dict(), before)
         deps.audit.emit("loop.thread_merged", principal, str(uuid.uuid4()), dry_run=body.dry_run, **changes.counts())
         return {"channel": result.get("channel", ""), "thread_ts": result.get("thread_ts", ""), "method": result.get("method", ""),
-                "dry_run": body.dry_run, **{k: v for k, v in changes.to_dict().items()}}
+                "dry_run": body.dry_run, "link_question": selector, **{k: v for k, v in changes.to_dict().items()}}
 
     async def judge_actions(principal, action_ids: list[str]) -> list[dict]:
         data = store.load(principal.organization_id)
@@ -306,25 +365,64 @@ def build_router(deps: LoopDeps, store: LoopStore | None = None) -> APIRouter:
                     state = {"created_at": doc.get("created_at"), "next": 0, "done": False}
                 waiting.append((doc, state))
             waiting.sort(key=lambda pair: pair[1]["next"])  # new documents first, then the ones half read
+            failures = []  # counted failures: (document id, state, chunk index, error)
+            stopped = False
             for listed, state in waiting[: body.documents]:
+                if stopped:
+                    break
                 document = deps.documents.documents.get(listed["id"])
                 if not document:
                     continue
                 chunks = [str(item.get("text") or "") for item in document.chunks] or [document.content]
                 start = int(state.get("next") or 0)
+                cursor = start
                 for index in range(start, min(start + body.chunks_per_document, len(chunks))):
                     text = chunks[index]
                     if len(text.strip()) < 40:
+                        cursor = index + 1
                         continue
                     try:
-                        extracted.append((listed, index + 1, await loop.extract_from_chunk(listed, index + 1, text, deps.complete)))
-                    except Exception:  # noqa: BLE001
+                        result = await loop.extract_from_chunk(listed, index + 1, text, deps.complete)
+                    except Exception as error:  # noqa: BLE001 - the model failed: keep the cursor here, retry next round
+                        brief = error_brief(error)
+                        stopped = model_unavailable(error)
+                        logger.warning("loop round %s: extraction failed for document %s chunk %s (%s): %s",
+                                       number, listed["id"], index + 1,
+                                       "model unavailable" if stopped else "counted attempt", brief)
                         summary["errors"] += 1
-                state["next"] = min(start + body.chunks_per_document, len(chunks))
+                        summary["last_error"] = brief
+                        if not stopped:
+                            failures.append((listed["id"], state, index, brief))
+                        break
+                    extracted.append((listed, index + 1, result))
+                    (state.get("attempts") or {}).pop(str(index), None)
+                    cursor = index + 1
+                state["next"] = cursor
                 state["total"] = len(chunks)
-                state["done"] = state["next"] >= len(chunks)
                 progress[listed["id"]] = state
                 summary["documents"] += 1
+            if stopped:
+                summary["stopped_early"] = "model_unavailable"
+                logger.warning("loop round %s: model backend unavailable; reading stops until the next round", number)
+            if failures:
+                # The model answered, but not usably for this chunk: count the attempt; give up at the cap.
+                for document_id, state, index, brief in failures:
+                    attempts = state.setdefault("attempts", {})
+                    attempts[str(index)] = int(attempts.get(str(index)) or 0) + 1
+                    if attempts[str(index)] >= MAX_CHUNK_ATTEMPTS:
+                        attempts.pop(str(index))
+                        state.setdefault("failed", []).append({"chunk": index + 1, "error": brief, "round": number})
+                        state["next"] = max(int(state.get("next") or 0), index + 1)
+                        summary.setdefault("chunks_failed", []).append({"document_id": document_id, "chunk": index + 1,
+                                                                        "error": brief})
+                        logger.warning("loop round %s: gave up document %s chunk %s after %s attempts",
+                                       number, document_id, index + 1, MAX_CHUNK_ATTEMPTS)
+            for listed, state in waiting[: body.documents]:
+                if listed["id"] not in progress or progress[listed["id"]] is not state or "total" not in state:
+                    continue
+                if not state.get("attempts"):
+                    state.pop("attempts", None)
+                state["done"] = state["next"] >= state["total"]
                 if state["done"]:
                     data["seen_documents"][listed["id"]] = listed.get("created_at")
             summary["documents_waiting"] = sum(1 for _, state in waiting if not state.get("done"))
@@ -379,6 +477,8 @@ def build_router(deps: LoopDeps, store: LoopStore | None = None) -> APIRouter:
         show_all = everyone and ("admin" in principal.roles or principal.roles & AGENT_ROLES)
         rows = [{**q, "action": data["actions"].get(q["action_id"], {})} for q in data["questions"].values()
                 if (status == "all" or q["status"] == status) and (show_all or q["asked_to"] == principal.user_id)]
+        # The thread already has a card or link question out, or answered: the loop does not ask it again (S5 ledger).
+        rows = [row for row in rows if status != "open" or link_questions.held_back(data, row["action"]) is None]
         return {"data": sorted(rows, key=lambda q: q["created_at"])}
 
     @router.post("/questions/{question_id}/asked")

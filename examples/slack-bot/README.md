@@ -295,6 +295,46 @@ SECRETARY_SLACK_USERS=U0123ABCD           # 비서를 쓸 수 있는 슬랙 사�
 
 예: `@baryon https://www.gonggong.ai/#aroom 이런 업체와 우리가 협력한다면? 제안과 연락 시나리오, 전략을 세워서 메일 초안으로 만들어 줘`
 
+- **확인 카드와 loop가 같은 것을 두 번 묻지 않음**: 확인 카드는 스레드마다 하나인 S5 링크 질문 장부
+  (`POST /v1/loop/threads/link-question/state`)에 `asked` → `answered`(진행·취소) | `expired`(새 요청으로 넘어감)로 남습니다
+  ([link_ledger.py](link_ledger.py)). 장부에 물었거나 답한 스레드는 링크 질문 선택기가 건너뛰고, `GET /v1/loop/questions`도
+  그 스레드에 관한 loop 질문을 내보내지 않습니다(`status=all`에는 남음).
+
+## 그림자 모드 (shadow.py)
+
+봇이 스스로 답하고, 링크 질문을 하고, 온톨로지에 합치기 전에 **실제 스레드에서 무엇을 했을지**를 기록만 해 두고 주인이 맞다/틀리다를
+표시하는 모드입니다. 켜진 채널에서는 라우터 → 스레드 읽기(S3) → 온톨로지 변경 묶음(S4, `dry_run`) → 링크 질문(S5) → 답변 문장까지
+똑같이 돌리되, **아무것도 올리거나 쓰지 않습니다**.
+
+```bash
+SLACK_SHADOW=C0AAAAAAA,C0BBBBBBB          # 이 채널만 그림자 모드. 1(또는 all) = 모든 채널과 DM. 비우면 꺼짐(기본)
+# SLACK_SHADOW_PATH=~/.baryon-ax/shadow/shadow.jsonl   # 봇 호스트, git 작업 트리 밖이어야 함(안이면 시작을 거부)
+# SLACK_SHADOW_RETENTION_DAYS=14
+# SLACK_SHADOW_TEXT_CHARS=1500            # 기록에 남기는 슬랙 글 길이 상한
+```
+
+- **기록**: 글 하나마다 결정(`reply` / `silent` / `secretary` / `link_question` / `merge`), 이유, 라우트, 스레드 읽기 요약,
+  온톨로지 변경 묶음(dry run), 고른 링크 질문과 후보 순위, 올렸을 답변 문장, 막은 Slack 호출 수.
+- **하지 않는 것**: 글·수정·반응·카드·뷰·파일 올리기(읽기 전용 클라이언트가 가로챔), 지식 공백 기록(`record_gap=false`),
+  문서 등록, 비서 실행, loop 명령·기록, 채널 아카이브, 먼저 묻기, 온톨로지와 링크 질문 장부 쓰기. 모든 채널이 그림자 모드면
+  loop 라운드와 아카이브 예약 작업도 시작하지 않습니다.
+- **Docker**에서는 `SLACK_SHADOW_PATH=/data/shadow/shadow.jsonl`처럼 `slack-bot-data` 볼륨 안에 두세요(컨테이너를 다시 만들어도 남음).
+- **개인정보**: 기록에는 실제 슬랙 글이 들어 있습니다. 봇 호스트에만 두고(파일 0600, 폴더 0700), 저장소에 넣지 마세요.
+  로그에는 ID와 결정만 남고 글은 남지 않습니다.
+
+검토(봇 호스트에서):
+
+```bash
+python shadow_review.py threads                       # 기록이 있는 스레드
+python shadow_review.py list --unmarked               # 아직 표시하지 않은 기록
+python shadow_review.py show 3f2a9c                   # 기록 전체 (앞 글자만 써도 됨)
+python shadow_review.py mark 3f2a9c wrong --note "끼어들 스레드가 아님" --expected silent
+python shadow_review.py mark 7b01de right
+cd ../../apps/api && uv run python eval/thread_eval.py --shadow-marks   # 결정별 일치율
+```
+
+표시는 기록 옆 `shadow-marks.jsonl`에 쌓이고(같은 기록은 마지막 표시만 셈), 기록이 보존 기간으로 지워져도 판정한 결정은 남습니다.
+
 ## 4. 테스트
 
 ```bash

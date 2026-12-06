@@ -882,6 +882,7 @@ def finalize(thread: Thread, raw: dict, method: str) -> dict:
     entities = _entities(thread, claims, [item for item, _ in checked("entities")])
     result = {
         "version": VERSION, "method": method, "channel": thread.channel, "thread_ts": thread.thread_ts,
+        "owner_ids": sorted(thread.owners),
         "purpose": purpose,
         "requests": requests,
         "decisions": decisions,

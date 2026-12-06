@@ -232,6 +232,8 @@ class SecretaryBridge:
         self.bot_user_id = ""  # set by create_app: the bot's own mention reads as "너(이름)"
         self.directory: UserDirectory | None = None  # user names (slack_text); create_app shares the bot's
         self.states = thread_state.ThreadStateStore()  # create_app shares the bot's: status words come from here
+        self.ledger = None  # link_ledger.LinkLedger: cards share the S5 link-question ledger with the loop
+        self.shadow = None  # shadow.ShadowRecorder: in its channels a card is recorded, not sent
 
     def read(self, text: str | None) -> str:
         """Slack mrkdwn → readable text: mentions kept as "@이름" / "너(이름)", links as "label (url)"."""
@@ -310,6 +312,8 @@ class SecretaryBridge:
             if thread.waiting and not event.get("files") and ANSWER_WORDS.match(answer):
                 self._answer(thread, channel, thread_ts, answer, web)  # "응" in the thread: the confirmation's answer
                 return
+            if thread.waiting:  # a new request instead of an answer: the open card is dropped
+                self._ledger(channel, thread_ts, "expired", thread.confirm_prompt)
             thread.waiting = False
             # "위의 내용을 초안으로": what was said in the thread before (the document bot's answer, others' messages)
             # goes with the request, once — and so do the files attached there and to this message.
@@ -347,6 +351,7 @@ class SecretaryBridge:
         confirm_ts, prompt = thread.confirm_ts, thread.confirm_prompt
         thread.waiting = False
         outcome = self._run(thread, channel, thread_ts, word, web, answering=True, source=source)
+        self._ledger(channel, thread_ts, "expired" if outcome is None else "answered", prompt)
         if confirm_ts:  # the outcome is in the thread's work state (_record_outcome) before it is shown here
             done = {True: f"✅ 진행됨 — {prompt}", False: f"✋ 거부됨 — {prompt}"}.get(
                 outcome, "⚠️ 확인 결과를 받지 못했어요. 비서의 답을 확인해 주세요.")
@@ -498,7 +503,10 @@ class SecretaryBridge:
         if steps:
             blocks.append({"type": "context", "elements": [{"type": "mrkdwn", "text": "한 일: " + " · ".join(dict.fromkeys(steps))[:280]}]})
         web.chat_update(channel=channel, ts=pending["ts"], text=text_out[:3000], blocks=blocks[:50])
-        if confirm:
+        if confirm and self.shadow is not None and self.shadow.covers(channel):
+            self.shadow.card(channel, thread_ts, confirm)  # shadow mode: recorded, not sent, not in the ledger
+            thread.confirm_prompt = confirm
+        elif confirm:
             thread.waiting = True
             thread.confirm_prompt = confirm
             self.states.set_status(channel, thread_ts, thread_state.PENDING, what=confirm)
@@ -510,4 +518,12 @@ class SecretaryBridge:
                 {"type": "context", "elements": [{"type": "mrkdwn", "text": "스레드에 \"응\"이나 \"아니\"로 답해도 돼요."}]}])
             thread.confirm_ts = (posted or {}).get("ts", "")
             thread.own.add(thread.confirm_ts)
+            self._ledger(channel, thread_ts, "asked", confirm)
         return outcome
+
+    def _ledger(self, channel: str, thread_ts: str, status: str, prompt: str) -> None:
+        """The card's state in the S5 link-question ledger (link_ledger.py); nothing in shadow channels."""
+        if self.ledger is None or (self.shadow is not None and self.shadow.covers(channel)):
+            return
+        self.ledger.record(channel, thread_ts, status, text=prompt, subject=prompt,
+                           asked_to=sorted(self.config.users)[0] if self.config.users else "")

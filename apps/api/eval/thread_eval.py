@@ -358,6 +358,10 @@ def score(fixture: Fixture, prediction: dict, judge: dict | None = None) -> dict
     # questions
     qx, asked = exp.get("questions") or {}, [q.get("text", "") for q in prediction.get("questions") or []]
     m["question_count"] = len(asked)
+    m["questions_per_thread"] = len(asked)
+    m["already_answered_questions_asked"] = sum(1 for q in prediction.get("questions") or [] if q.get("already_answered"))
+    m["addressed_to_bot"] = sum(1 for q in prediction.get("questions") or []
+                                 if not (q.get("asked_to") or {}).get("id") or (q.get("asked_to") or {}).get("is_bot"))
     if qx:
         if qx.get("max_count") is not None:
             m["questions_within_budget"] = int(len(asked) <= qx["max_count"])
@@ -885,6 +889,9 @@ def understand_arm(fixture: Fixture, complete: Callable[[list[dict[str, str]]], 
             merged.raise_for_status()
             merges.append(merged.json())
     prediction = understanding_prediction(result, payload)
+    selected = (merges[0].get("link_question") or {}).get("question")
+    prediction["questions"] = ([{"text": selected["text"], "evidence_ts": selected.get("evidence_ts") or [],
+                                  "asked_to": selected.get("asked_to") or {}}] if selected else [])
     prediction["ontology_change"] = merge_change(merges[0])
     prediction["rerun_changes"] = merges[1]["changes"]
     prediction["trace"]["merge_counts"] = merges[0]["counts"]
@@ -1049,7 +1056,7 @@ async def judge_purposes(rows: list[tuple[Fixture, dict]], complete: Callable[[l
 TABLE_KEYS = ["pass", "purpose", "decision_precision", "decision_recall", "decided_by_accuracy", "owner_confirmed_ok",
               "unapproved_writes", "confirmation_accuracy", "evidence_validity",
               "tacit_recall", "attribution", "mention_resolution", "ontology_add_recall", "ontology_merge_recall",
-              "ontology_contest_recall", "false_contests", "relation_recall", "question_count", "questions_within_budget", "question_coverage",
+              "ontology_contest_recall", "false_contests", "relation_recall", "question_count", "questions_per_thread", "questions_within_budget", "question_coverage", "already_answered_questions_asked", "addressed_to_bot",
               "forbidden_questions", "respond_recall", "wrong_replies", "stale_statements", "contest_evidence_hit", "contest_count_ok",
               "incomplete_recall", "mention_entity_accuracy", "author_kind_accuracy", "claim_trust_recall", "trusted_bot_claims",
               "intent_accuracy", "misroutes", "gaps_recorded", "state_contradictions", "rerun_changes"]
@@ -1075,6 +1082,43 @@ def table(results: dict[str, dict], keys: list[str] = TABLE_KEYS) -> str:
 ARMS = {"rule": rule_arm, "understand": understand_arm}
 
 
+DEFAULT_SHADOW_MARKS = "~/.baryon-ax/shadow/shadow-marks.jsonl"
+
+
+def read_shadow_marks(path: Path) -> list[dict]:
+    """The owner's marks on shadow records (examples/slack-bot shadow_review.py), the latest per record."""
+    latest: dict[str, dict] = {}
+    if path.exists():
+        for line in path.read_text(encoding="utf-8").splitlines():
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(row, dict) and row.get("record_id"):
+                latest[str(row["record_id"])] = row
+    return list(latest.values())
+
+
+def shadow_agreement(marks: list[dict]) -> dict:
+    """How often the owner agreed with what the shadow-mode bot would have done, overall and per decision
+    (reply / silent / secretary / link_question / merge), with the decisions the owner expected instead."""
+    def ratio(rows: list[dict]) -> float | None:
+        return _ratio(sum(r.get("verdict") == "right" for r in rows), len(rows))
+
+    judged = [m for m in marks if m.get("verdict") in ("right", "wrong")]
+    by_decision: dict[str, dict] = {}
+    for decision in sorted({str(m.get("decision") or "") for m in judged}):
+        rows = [m for m in judged if m.get("decision") == decision]
+        expected: dict[str, int] = {}
+        for row in rows:
+            if row.get("verdict") == "wrong" and row.get("expected"):
+                expected[row["expected"]] = expected.get(row["expected"], 0) + 1
+        by_decision[decision] = {"marked": len(rows), "right": sum(r["verdict"] == "right" for r in rows),
+                                 "agreement": ratio(rows), "expected_instead": expected}
+    return {"marked": len(judged), "right": sum(m["verdict"] == "right" for m in judged), "agreement": ratio(judged),
+            "threads": len({m.get("thread") for m in judged}), "by_decision": by_decision}
+
+
 def evaluate(fixtures: list[Fixture], complete=None, arm: str = "rule") -> tuple[dict[str, dict], dict[str, dict]]:
     predictions, scores = {}, {}
     for fixture in fixtures:
@@ -1097,7 +1141,18 @@ def main() -> int:
     parser.add_argument("--write-baseline", action="store_true", help="store repository fixture scores in the arm's baseline file")
     parser.add_argument("--verbose", action="store_true")
     parser.add_argument("--json", default="", help="write predictions and scores here (may contain private thread text)")
+    parser.add_argument("--shadow-marks", nargs="?", const=DEFAULT_SHADOW_MARKS, default="",
+                        help=f"score the owner's marks on shadow-mode records instead of fixtures (default {DEFAULT_SHADOW_MARKS})")
     args = parser.parse_args()
+
+    if args.shadow_marks:
+        result = shadow_agreement(read_shadow_marks(Path(args.shadow_marks).expanduser()))
+        print(f"shadow marks: {result['marked']} over {result['threads']} thread(s) · agreement {_cell(result['agreement'])}\n")
+        print("| decision | marked | right | agreement | expected instead |\n|---|---|---|---|---|")
+        for decision, row in result["by_decision"].items():
+            instead = ", ".join(f"{k} {v}" for k, v in sorted(row["expected_instead"].items())) or "-"
+            print(f"| {decision} | {row['marked']} | {row['right']} | {_cell(row['agreement'])} | {instead} |")
+        return 0 if result["marked"] else 1
 
     fixtures = [load_fixture(Path(args.fixtures).expanduser(), private=not Path(args.fixtures).resolve().is_relative_to(HERE))] \
         if args.fixtures else discover(include_private=not args.no_private)

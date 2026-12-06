@@ -741,8 +741,9 @@ class Dispatcher:
     the message (loop_desk.LoopDesk.observe)."""
 
     def __init__(self, responder: Responder, router: routing.Router | None = None, bridge=None, loop_desk=None, desk=None,
-                 snapshots=None, hold=None, archive=None, background: bool = True) -> None:
+                 snapshots=None, hold=None, archive=None, background: bool = True, shadow=None) -> None:
         self.responder = responder
+        self.shadow = shadow  # shadow.ShadowRecorder: in its channels, record what would happen instead of acting
         self.router = router or routing.Router()
         self.bridge, self.loop_desk, self.desk, self.archive = bridge, loop_desk, desk, archive
         self.snapshots, self.hold = snapshots, hold
@@ -804,9 +805,11 @@ class Dispatcher:
     def on_message(self, event: dict, client) -> routing.Route | None:
         if self.snapshots is not None:
             self.snapshots.on_event(event)  # threads already read stay current: edits, deletions (thread_snapshot.py)
+        self._observe_change(event)
+        if self.shadowed(event.get("channel", "")):
+            return self._on_shadow_message(event, client)
         if self.archive:  # this channel's day changed: it is written as a document once the channel goes quiet
             self.archive.observe(event)
-        self._observe_change(event)
         if self.loop_desk:  # record a consenting person's decision or request (loop_desk.py), off the event thread
             if self.background:
                 threading.Thread(target=self.loop_desk.observe, args=(event, client), daemon=True).start()
@@ -827,15 +830,38 @@ class Dispatcher:
 
     def act(self, event: dict, client, mention: bool) -> routing.Route:
         route = self.route(event, client, mention)
+        if route.silent and route.method == "gate" and route.reason.startswith("끊긴 글"):
+            with self.lock:
+                self.deferred[(event.get("channel", ""), event.get("ts", ""))] = (event, client, mention)
+            if self.hold is not None:  # the message event may not have reached the hold yet
+                self.hold.submit(event.get("channel", ""), Message.from_event(event, self.responder.directory, self.me, self.my_bot_id))
+            return route  # recorded (or answered) once its author finishes it
+        if self.shadowed(event.get("channel", "")):
+            try:
+                self.shadow.record(self, event, client, route)
+            except Exception:  # noqa: BLE001 - shadow mode never acts, and never breaks the event loop either
+                logger.warning("shadow record failed for %s/%s", event.get("channel", ""), event.get("ts", ""), exc_info=True)
+            return route
         if route.silent:
-            if route.method == "gate" and route.reason.startswith("끊긴 글"):
-                with self.lock:
-                    self.deferred[(event.get("channel", ""), event.get("ts", ""))] = (event, client, mention)
-                if self.hold is not None:  # the message event may not have reached the hold yet
-                    self.hold.submit(event.get("channel", ""), Message.from_event(event, self.responder.directory, self.me, self.my_bot_id))
             return route
         self.execute(route, event, client)
         return route
+
+    # ---------------------------------------------------------------- shadow mode (shadow.py)
+
+    def shadowed(self, channel: str) -> bool:
+        return self.shadow is not None and self.shadow.covers(channel)
+
+    def _on_shadow_message(self, event: dict, client) -> routing.Route | None:
+        """A message in a shadow channel: no loop recording, archive or proactive answer (they write); the router
+        decides as usual and the shadow recorder keeps what would have happened."""
+        if event.get("subtype") not in (None, "file_share"):
+            return None
+        if f"<@{self.me}" in (event.get("text") or ""):
+            return None  # the app_mention event records it
+        if not (self.responder.is_direct_message(event) or event.get("thread_ts")):
+            return None
+        return self.act(event, client, mention=False)
 
     def execute(self, route: routing.Route, event: dict, client) -> None:
         if route.handler == routing.LOOP:
@@ -934,17 +960,33 @@ def create_app(config: Config | None = None):
     responder.directory.remember(bot_user_id, auth.get("user", ""), is_bot=True)  # "너(baryon)" even without users:read
     responder.states = thread_state.ThreadStateStore.from_env()
     responder.read_threads = True
+    from shadow import ShadowRecorder
+
+    shadow = ShadowRecorder.from_env(baryon)  # SLACK_SHADOW: record what the bot would do, post and write nothing
     desk = _create_desk(responder)
+    if desk and shadow and shadow.covers(desk.config.channel):
+        logger.info("shadow mode covers the proactive channel: proactive mode off")
+        desk = None
     bridge = _create_bridge()
     loop_desk = _create_loop_desk(baryon, bot_user_id)
     archive = _create_archive(baryon, bot_user_id)
     if bridge:
+        from link_ledger import LinkLedger
+
         bridge.bot_user_id = bot_user_id  # its text is normalized like the rest (slack_text), names from one cache
         bridge.states = responder.states  # one work state per thread: what the secretary confirmed is what the bot says
+        bridge.ledger = LinkLedger(baryon)  # its confirmation cards share the S5 link-question ledger with the loop
+        bridge.shadow = shadow              # in shadow channels a card is recorded, not sent
     for part in (loop_desk, archive, bridge):
         if part:
             part.directory = responder.directory  # one name cache for the whole bot
-    dispatcher = Dispatcher(responder, model_router(baryon), bridge=bridge, loop_desk=loop_desk, desk=desk, archive=archive)
+    dispatcher = Dispatcher(responder, model_router(baryon), bridge=bridge, loop_desk=loop_desk, desk=desk, archive=archive,
+                            shadow=shadow)
+    if shadow:
+        logger.info("shadow mode on for %s → %s (nothing is posted or written there)",
+                    "every channel" if shadow.config.all_channels else f"{len(shadow.config.channels)} channel(s)",
+                    shadow.log.path.parent)
+        shadow.log.prune()
     dispatcher.my_bot_id = auth.get("bot_id", "")
     snapshots, hold = _create_snapshots(responder.directory, bot_user_id, auth.get("bot_id", ""), dispatcher.release)
     dispatcher.snapshots, dispatcher.hold = snapshots, hold
@@ -959,8 +1001,8 @@ def create_app(config: Config | None = None):
     def on_reaction(event):
         """A reaction added or removed: the thread snapshot counts it, and the archived day is rewritten."""
         snapshots.on_event(event)
-        if archive:
-            item = event.get("item") or {}
+        item = event.get("item") or {}
+        if archive and not (shadow and shadow.covers(item.get("channel", ""))):
             archive.observe_reaction(event, snapshots.thread_of(item.get("channel", ""), item.get("ts", "")))
 
     app.event("reaction_added")(on_reaction)
@@ -1005,6 +1047,7 @@ def create_app(config: Config | None = None):
                                    (ACTION_DISMISS, desk.on_dismiss)):
             app.action(action_id)(action_listener(handler))
     app.desk = desk  # main() starts the scheduler once the socket is up
+    app.shadow = shadow
     return app
 
 
@@ -1094,11 +1137,12 @@ def main() -> None:
         start_scheduler(app.desk, app.client)
         logger.info("proactive mode on: asking about knowledge gaps in %s every %.0f min",
                     app.desk.config.channel, app.desk.config.interval_minutes)
-    if app.archive:
+    shadow_all = bool(app.shadow and app.shadow.config.all_channels)  # every channel in shadow: nothing posts on a timer
+    if app.archive and not shadow_all:
         from conversation_archive import start_archive_scheduler
 
         start_archive_scheduler(app.archive, app.client)
-    if app.loop_desk and app.loop_desk.config.records:
+    if app.loop_desk and app.loop_desk.config.records and not shadow_all:
         from loop_desk import start_loop_scheduler
 
         start_loop_scheduler(app.loop_desk, app.client)

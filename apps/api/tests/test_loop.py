@@ -203,3 +203,153 @@ def test_rounds_read_a_long_document_to_the_end_and_skip_restricted_ones(tmp_pat
     stats = local.get("/v1/loop/stats", headers=agent).json()
     assert stats["ontology_coverage"] == {"documents_done": 1, "documents_partial": 0, "chunks_read": 10, "chunks_total": 10}
     assert local.post("/v1/loop/rounds", headers=agent, json={}).json()["documents"] == 0  # nothing left to read
+
+
+# --------------------------------------------------------------------------- failed chunk extraction
+
+
+def round_client(tmp_path, complete, documents: dict[str, int]):
+    """A loop router over demo documents ({id: chunk count}) whose model is ``complete``."""
+    from types import SimpleNamespace
+
+    from fastapi import FastAPI
+
+    from baryon.loop import LoopStore
+    from baryon.loop_api import LoopDeps, build_router
+
+    docs, listed = {}, []
+    for doc_id, count in documents.items():
+        chunks = [{"text": f"{doc_id}-용어{i}는 데모상사의 {i}번째 규정에서 정한 절차를 말한다. 자세한 기준은 본문을 따른다."}
+                  for i in range(count)]
+        docs[doc_id] = SimpleNamespace(chunks=chunks, content="")
+        listed.append({"id": doc_id, "title": f"데모 {doc_id}", "allowed_roles": ["member"], "created_at": "t1", "tags": []})
+    deps = LoopDeps(principal=lambda user, org, roles: SimpleNamespace(user_id=user or "u", organization_id=org or "o",
+                                                                     roles=set((roles or "member").split(","))),
+                    acting_service=lambda: None,
+                    documents=SimpleNamespace(list_for=lambda p: listed, documents=docs, search=lambda *a, **k: [],
+                                              can_view=lambda p, d: True),
+                    audit=SimpleNamespace(emit=lambda *a, **k: None), complete=complete, model_ready=lambda: True, publish=None)
+    app = FastAPI()
+    store = LoopStore(tmp_path)
+    app.include_router(build_router(deps, store))
+    agent = headers("baryon-agent", "org-fail", "agent")
+    return (lambda **body: TestClient(app).post("/v1/loop/rounds", headers=agent, json={"actions": 0, **body}).json(),
+            lambda: store.load("org-fail")["read_progress"])
+
+
+def chunk_of(messages) -> str:
+    return messages[0]["content"].split("]\n", 1)[1].split("는 데모상사", 1)[0].rsplit("\n", 1)[-1]
+
+
+def term_reply(chunk: str) -> str:
+    return json.dumps({"terms": [{"label": chunk[-8:], "definition": "절차", "quote": f"{chunk}는 데모상사의"}], "relations": []},
+                      ensure_ascii=False)
+
+
+def test_a_failed_chunk_keeps_the_cursor_and_is_read_again(tmp_path, caplog) -> None:
+    calls: list[str] = []
+    down = {"a-용어1"}
+
+    async def complete(messages):
+        chunk = chunk_of(messages)
+        calls.append(chunk)
+        if chunk in down:
+            raise ValueError("model answered\nwithout JSON")
+        return term_reply(chunk)
+
+    run, progress = round_client(tmp_path, complete, {"a": 4})
+    with caplog.at_level("WARNING", logger="baryon.loop_api"):
+        first = run(chunks_per_document=4)
+    assert calls == ["a-용어0", "a-용어1"]  # stops at the failed chunk instead of skipping it
+    assert first["errors"] == 1 and first["last_error"] == "ValueError: model answered without JSON"
+    assert progress()["a"]["next"] == 1 and progress()["a"]["attempts"] == {"1": 1} and not progress()["a"]["done"]
+    assert "ValueError" in caplog.text and "데모상사" not in caplog.text  # logged, without the document text
+
+    down.clear()
+    second = run(chunks_per_document=4)
+    assert calls[2:] == ["a-용어1", "a-용어2", "a-용어3"] and second["errors"] == 0 and "last_error" not in second
+    assert progress()["a"]["next"] == 4 and progress()["a"]["done"] and "attempts" not in progress()["a"]
+
+
+def test_a_chunk_that_keeps_failing_is_given_up_after_the_attempt_cap(tmp_path) -> None:
+    from baryon.loop_api import MAX_CHUNK_ATTEMPTS
+
+    async def complete(messages):
+        chunk = chunk_of(messages)
+        if chunk == "a-용어1":
+            raise ValueError("model answered without JSON")
+        return term_reply(chunk)
+
+    run, progress = round_client(tmp_path, complete, {"a": 3, "b": 1})
+    for _ in range(MAX_CHUNK_ATTEMPTS - 1):
+        summary = run(chunks_per_document=3)
+        assert progress()["a"]["next"] == 1 and "chunks_failed" not in summary
+    last = run(chunks_per_document=3)
+    assert last["chunks_failed"] == [{"document_id": "a", "chunk": 2, "error": "ValueError: model answered without JSON"}]
+    assert progress()["a"]["failed"][0]["chunk"] == 2 and progress()["a"]["next"] == 2
+    run(chunks_per_document=3)
+    assert progress()["a"]["next"] == 3 and progress()["a"]["done"]  # moved on past the failed chunk
+
+
+def test_a_round_stops_early_when_the_model_backend_is_down(tmp_path) -> None:
+    calls: list[str] = []
+
+    async def complete(messages):
+        calls.append(chunk_of(messages))
+        raise TimeoutError("all backends unavailable")
+
+    run, progress = round_client(tmp_path, complete, {"a": 2, "b": 2, "c": 2, "d": 2})
+    for _ in range(5):  # an outage longer than the attempt cap gives nothing up
+        summary = run(chunks_per_document=2)
+        assert summary["stopped_early"] == "model_unavailable" and summary["errors"] == 1
+        assert summary["last_error"] == "TimeoutError: all backends unavailable"
+    assert len(calls) == 5  # one call per round, not one per document
+    assert all(state["next"] == 0 and "failed" not in state and "attempts" not in state for state in progress().values())
+
+
+def gateway_error(status: int):
+    import httpx
+
+    request = httpx.Request("POST", "http://model-gateway.invalid/v1/chat/completions")
+    return httpx.HTTPStatusError(f"Server error '{status}'", request=request, response=httpx.Response(status, request=request))
+
+
+def test_a_single_gateway_502_with_one_waiting_document_is_not_a_chunk_attempt(tmp_path) -> None:
+    from baryon.loop_api import MAX_CHUNK_ATTEMPTS
+
+    async def complete(messages):
+        raise gateway_error(502)
+
+    run, progress = round_client(tmp_path, complete, {"a": 3})
+    for _ in range(MAX_CHUNK_ATTEMPTS + 2):  # hourly rounds through an outage
+        summary = run(chunks_per_document=3)
+        assert summary["errors"] == 1 and summary["stopped_early"] == "model_unavailable"
+        assert summary["last_error"].startswith("HTTPStatusError: Server error '502'") and "chunks_failed" not in summary
+    assert progress()["a"]["next"] == 0 and "attempts" not in progress()["a"] and "failed" not in progress()["a"]
+
+
+def test_a_parse_error_on_an_answered_call_counts_as_an_attempt(tmp_path) -> None:
+    async def complete(messages):
+        raise KeyError("choices")  # a 200 whose body is not a chat completion
+
+    run, progress = round_client(tmp_path, complete, {"a": 3})
+    summary = run(chunks_per_document=3)
+    assert "stopped_early" not in summary and summary["last_error"] == "KeyError: 'choices'"
+    assert progress()["a"]["attempts"] == {"0": 1} and progress()["a"]["next"] == 0
+
+
+def test_model_failures_are_classified_by_their_error() -> None:
+    import json as json_module
+
+    import httpx
+
+    from baryon.loop_api import model_unavailable
+
+    request = httpx.Request("POST", "http://model-gateway.invalid/v1/chat/completions")
+    for error in (gateway_error(502), gateway_error(503), gateway_error(429), httpx.ConnectError("refused", request=request),
+                  httpx.ReadError("reset", request=request), httpx.ReadTimeout("slow", request=request), TimeoutError(),
+                  ConnectionRefusedError()):
+        assert model_unavailable(error), error
+    for error in (gateway_error(400), gateway_error(422), ValueError("no JSON"), KeyError("choices"),
+                  json_module.JSONDecodeError("bad", "x", 0)):
+        assert not model_unavailable(error), error
