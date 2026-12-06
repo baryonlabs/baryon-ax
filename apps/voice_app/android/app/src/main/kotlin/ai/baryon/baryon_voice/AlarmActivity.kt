@@ -63,7 +63,7 @@ class AlarmActivity : Activity() {
             setBackgroundColor(Color.rgb(16, 24, 40))
             setPadding(px(28), px(48), px(28), px(48))
             addView(label(SimpleDateFormat("a h:mm", Locale.KOREA).format(Date()), 22f, alpha = 0.7f))
-            addView(label(intent.getStringExtra(Alerts.EXTRA_TITLE).orEmpty().ifBlank { "비서 알람" }, 34f, bold = true).apply {
+            addView(label(intent.getStringExtra(Alerts.EXTRA_TITLE).orEmpty().ifBlank { "슬라임 알람" }, 34f, bold = true).apply {
                 setPadding(0, px(18), 0, px(12))
             })
             addView(label(intent.getStringExtra(Alerts.EXTRA_TEXT).orEmpty(), 20f, alpha = 0.85f), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))

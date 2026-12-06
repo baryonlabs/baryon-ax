@@ -34,7 +34,7 @@ String secretaryFailure(Map<String, dynamic> answer) {
       return retry is String && retry.isNotEmpty ? '$message $retry' : message;
     }
   }
-  return failure is String && failure.isNotEmpty ? failure : '비서에 연결할 수 없어요';
+  return failure is String && failure.isNotEmpty ? failure : '슬라임에 연결할 수 없어요';
 }
 
 String ago(num? seconds) {
@@ -328,7 +328,7 @@ class _TaskBoardState extends State<TaskBoard> {
                 margin: const EdgeInsets.only(top: 12),
                 child: ListTile(
                   leading: Icon(Icons.cloud_off, color: scheme.error),
-                  title: const Text('비서 목록을 불러오지 못했어요'),
+                  title: const Text('슬라임에게서 목록을 불러오지 못했어요'),
                   subtitle: Text(problem!),
                   trailing: TextButton(
                     onPressed: refresh,
@@ -842,7 +842,7 @@ class _GoalPageState extends State<GoalPage> {
                 widget.onAsk('${goal['number']}번 작업 어떻게 됐어?');
               },
               icon: const Icon(Icons.forum_outlined),
-              label: Text('비서에게 #${goal['number']} 물어보기'),
+              label: Text('슬라임에게 #${goal['number']} 물어보기'),
             ),
           ],
         ),

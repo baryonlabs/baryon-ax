@@ -872,7 +872,7 @@ class _CallScreenState extends State<CallScreen> {
               key: const Key('attach-record'),
               leading: const Icon(Icons.mic_none),
               title: const Text('녹음하기'),
-              subtitle: const Text('회의, 강의, 메모 · 멈추면 글로 옮겨 비서가 정리해요'),
+              subtitle: const Text('회의, 강의, 메모 · 멈추면 글로 옮겨 슬라임이 정리해요'),
               onTap: () => Navigator.pop(context, 'record'),
             ),
           ],
@@ -1102,7 +1102,7 @@ class _CallScreenState extends State<CallScreen> {
                   child: ListTile(
                     key: const Key('secretary'),
                     leading: const Icon(Icons.badge_outlined),
-                    title: const Text('비서에게 알려 주기'),
+                    title: const Text('슬라임에게 알려 주기'),
                     subtitle: const Text('나에 대해 · 이렇게 써 줘 · 기억 · 연결(MCP)'),
                     trailing: const Icon(Icons.chevron_right),
                     onTap: () => Navigator.of(context).push(
@@ -1147,14 +1147,14 @@ class _CallScreenState extends State<CallScreen> {
                   key: const Key('show-steps'),
                   contentPadding: EdgeInsets.zero,
                   title: const Text('진행 단계 보기'),
-                  subtitle: const Text('비서가 무엇을 확인하는지 대화에 표시'),
+                  subtitle: const Text('슬라임이 무엇을 확인하는지 대화에 표시'),
                   value: current.showSteps,
                   onChanged: (value) => apply(current.copy(showSteps: value)),
                 ),
                 SwitchListTile(
                   key: const Key('show-face'),
                   contentPadding: EdgeInsets.zero,
-                  title: const Text('비서 얼굴'),
+                  title: const Text('슬라임 얼굴'),
                   subtitle: const Text(
                     '듣고 생각하고 말할 때 표정이 바뀌는 떠 있는 얼굴 · 끌어서 옮기고 눌러서 크기 변경',
                   ),
@@ -1170,7 +1170,7 @@ class _CallScreenState extends State<CallScreen> {
                   value: current.earcons,
                   onChanged: (value) => apply(current.copy(earcons: value)),
                 ),
-                Text('비서 목소리 ${current.voice + 1}번'),
+                Text('슬라임 목소리 ${current.voice + 1}번'),
                 Slider(
                   key: const Key('voice'),
                   value: current.voice.toDouble(),
@@ -1467,7 +1467,7 @@ class _CallScreenState extends State<CallScreen> {
                           decoration: InputDecoration(
                             hintText: dictating
                                 ? '말씀하세요… 다시 누르면 받아씁니다'
-                                : '비서에게 입력',
+                                : '슬라임에게 입력',
                             filled: true,
                             fillColor: scheme.surfaceContainerHigh,
                             border: OutlineInputBorder(

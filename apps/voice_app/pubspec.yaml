@@ -104,6 +104,6 @@ flutter_launcher_icons:
   ios: false
   min_sdk_android: 29
   image_path: "assets/icon/slime.png"                       # 1024x1024, full icon (legacy launchers)
-  adaptive_icon_background: "#E9F8F1"                      # replace with the chosen candidate's color
-  adaptive_icon_foreground: "assets/icon/slime_foreground.png"  # 1024x1024, transparent, art inside the center 66%
+  adaptive_icon_background: "#1E2A4A"
+  adaptive_icon_foreground: "assets/icon/slime_foreground.png"  # 1024x1024, transparent; the generator insets it 16% per side
   adaptive_icon_monochrome: "assets/icon/slime_foreground.png"  # Android 13 themed icons use its alpha

@@ -37,7 +37,7 @@ Design rules: [voice-app-design.md](voice-app-design.md). Architecture in UML: [
 - **Layout:** the conversation fills the screen. Status is a top-right chip with an ear that moves while it listens, call buttons float, and history (the last 200 messages) stays on the phone.
 - **Settings:** theme, text size, steps on or off, earcons, voice 1–10, speaking speed, call on open, keep the screen on, haptics, home-screen shortcut, clear history and server. All are saved on the phone. Earcons, voice, speed and the voice filter are sent to the gateway for each call (`{"type": "prefs", "earcons": true, "voice": 0, "speed": 1.05, "filter": "strict"}`).
 - **Noise handling:** quiet segments, one-syllable fragments, phantom phrases and echoes never reach the secretary. The status tooltip shows how many were dropped.
-- **비서에게 알려 주기 (Settings, top):** a short introduction of what the secretary does, then four things it keeps on the server and reads at the start of every call:
+- **슬라임에게 알려 주기 (Settings, top):** a short introduction of what the secretary does, then four things it keeps on the server and reads at the start of every call:
   - **나에 대해:** who you are (name, role, what you work on).
   - **이렇게 써 줘:** how you want it to work (answer length, tone, what to check first).
   - **기억:** short facts. Saying "이거 기억해 줘" in a call adds one too.
@@ -118,8 +118,8 @@ The launcher icon is generated with [flutter_launcher_icons](https://pub.dev/pac
 
 1. Copy two 1024×1024 PNGs into `apps/voice_app/assets/icon/`:
    - `slime.png`: the whole icon on its background (older launchers).
-   - `slime_foreground.png`: the character only, transparent background, kept inside the centre 66%
-     (the adaptive icon mask crops the rest). It is also used as the Android 13 themed (monochrome) icon.
+   - `slime_foreground.png`: the character only, transparent background, filling the canvas: the generator insets it 16% on each side so the adaptive
+     icon mask does not crop it. It is also used as the Android 13 themed (monochrome) icon.
 2. Set `adaptive_icon_background` in `pubspec.yaml` to the design's background colour.
 3. Run, then rebuild the APK:
 

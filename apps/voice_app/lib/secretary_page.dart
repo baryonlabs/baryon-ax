@@ -5,7 +5,7 @@ import 'package:flutter/services.dart';
 
 const _channel = MethodChannel('baryon/voice');
 
-/// "비서에게 알려 주기": what the secretary knows about its owner, kept on the server
+/// "슬라임에게 알려 주기": what the secretary knows about its owner, kept on the server
 /// (apps/secretary/secretary/profile.py) and read at the start of every call.
 ///
 /// - 나에 대해: who I am (자기 소개)
@@ -198,7 +198,7 @@ class _SecretaryPageState extends State<SecretaryPage> {
     );
 
     return Scaffold(
-      appBar: AppBar(title: const Text('비서에게 알려 주기')),
+      appBar: AppBar(title: const Text('슬라임에게 알려 주기')),
       body: loading
           ? const Center(child: CircularProgressIndicator())
           : RefreshIndicator(
@@ -223,7 +223,7 @@ class _SecretaryPageState extends State<SecretaryPage> {
                     ),
                   const _Intro(),
                   if (capabilities.isNotEmpty) ...[
-                    section('할 수 있는 일', '이 휴대폰과 연결된 비서의 현재 역량이에요'),
+                    section('할 수 있는 일', '이 휴대폰과 연결된 슬라임의 현재 역량이에요'),
                     for (final item in capabilities)
                       ListTile(
                         contentPadding: EdgeInsets.zero,
@@ -258,7 +258,7 @@ class _SecretaryPageState extends State<SecretaryPage> {
                         ),
                       ),
                   ],
-                  section('나에 대해', '비서가 나를 알고 대화하도록. 이름·호칭, 하는 일, 진행 중인 일'),
+                  section('나에 대해', '슬라임이 나를 알고 대화하도록. 이름·호칭, 하는 일, 진행 중인 일'),
                   TextField(
                     key: const Key('about'),
                     controller: about,
@@ -391,7 +391,7 @@ class _SecretaryPageState extends State<SecretaryPage> {
                     ),
                   section(
                     '연결 (MCP)',
-                    '비서가 쓸 도구. 작업용 PC의 Claude Code에 설정된 것이 보여요. 다음 통화부터 적용',
+                    '슬라임이 쓸 도구. 작업용 PC의 Claude Code에 설정된 것이 보여요. 다음 통화부터 적용',
                   ),
                   if (connections.isEmpty)
                     Text('작업용 PC에 설정된 MCP 연결이 없어요.', style: small),
