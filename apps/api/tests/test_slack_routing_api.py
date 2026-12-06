@@ -59,3 +59,28 @@ def test_a_person_retracts_only_their_own_actions() -> None:
     other = client.post("/v1/loop/actions", headers=headers("slack:U2", org), json={"text": "견적 유효기간은 2주", "message_ref": "slack:C1:9.0"}).json()
     result = client.post("/v1/loop/actions/retract", headers=headers("slack:U1", org), json={"message_ref": "slack:C1:9.0"}).json()
     assert result["ids"] == [mine["id"]] and other["id"] not in result["ids"]
+
+
+def test_a_card_answered_in_the_ledger_holds_back_the_loop_question_for_that_thread() -> None:
+    """S7: the secretary's confirmation card and the loop share the S5 ledger, so one thread is not asked twice."""
+    org = "org-route-ledger"
+    me, bot = headers(organization=org), headers("slack-bot", org, "agent")
+    carded = client.post("/v1/loop/actions", headers=me, json={
+        "text": "출장비는 실비로 정산한다", "source": "slack", "source_ref": "slack:CTEST:1700000000.000100"}).json()
+    elsewhere = client.post("/v1/loop/actions", headers=me, json={
+        "text": "회의록은 금요일까지 올린다", "source": "slack", "source_ref": "slack:CTEST:1700000000.000200"}).json()
+    client.post("/v1/loop/rounds", headers=bot, json={"documents": 0})
+    assert {q["action_id"] for q in client.get("/v1/loop/questions", headers=me).json()["data"]} == {carded["id"], elsewhere["id"]}
+
+    state = {"understanding": {"channel": "CTEST", "thread_ts": "1700000000.000100"},
+             "question": {"text": "출장비 정산 메일을 보낼까요?", "subject": "출장비 정산", "asked_to": {"id": "UOWNER"}}}
+    assert client.post("/v1/loop/threads/link-question/state", headers=me, json={**state, "status": "asked"}).status_code == 403
+    assert client.post("/v1/loop/threads/link-question/state", headers=bot, json={**state, "status": "asked"}).json()["status"] == "asked"
+    assert [q["action_id"] for q in client.get("/v1/loop/questions", headers=me).json()["data"]] == [elsewhere["id"]]
+    client.post("/v1/loop/threads/link-question/state", headers=bot, json={**state, "status": "answered"})
+    assert [q["action_id"] for q in client.get("/v1/loop/questions", headers=me).json()["data"]] == [elsewhere["id"]]
+    # the question is held back, not lost: status=all still lists it (answering a picked question reads it there)
+    assert carded["id"] in {q["action_id"] for q in client.get("/v1/loop/questions?status=all", headers=me).json()["data"]}
+    # an expired card frees the thread again
+    client.post("/v1/loop/threads/link-question/state", headers=bot, json={**state, "status": "expired"})
+    assert {q["action_id"] for q in client.get("/v1/loop/questions", headers=me).json()["data"]} == {carded["id"], elsewhere["id"]}
