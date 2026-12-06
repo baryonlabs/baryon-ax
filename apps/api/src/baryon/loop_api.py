@@ -30,6 +30,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
+import httpx
 from fastapi import APIRouter, Header, HTTPException, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
@@ -42,9 +43,16 @@ logger = logging.getLogger("baryon.loop_api")
 # A chunk whose extraction fails is read again next round; after this many failed attempts it is given up (recorded
 # in read_progress[...]["failed"] and in the round summary) so one bad chunk cannot block its document forever.
 MAX_CHUNK_ATTEMPTS = 3
-# This many failures in a round with no success means the model backend is down: the round stops reading, and the
-# failures do not count toward MAX_CHUNK_ATTEMPTS (an outage must not make the loop give chunks up).
-BACKEND_DOWN_FAILURES = 2
+
+
+def model_unavailable(error: BaseException) -> bool:
+    """The model backend did not answer: transport errors (connect, read, timeout) or HTTP 5xx / 429 from the
+    gateway. Such a failure says nothing about the chunk, so it never counts toward MAX_CHUNK_ATTEMPTS and the round
+    stops reading. Anything else (a 200 whose body does not parse or validate, another 4xx) is about this chunk."""
+    if isinstance(error, httpx.HTTPStatusError):
+        status = error.response.status_code
+        return status >= 500 or status == 429
+    return isinstance(error, (httpx.TransportError, TimeoutError, ConnectionError))
 
 
 def error_brief(error: BaseException) -> str:
@@ -357,7 +365,7 @@ def build_router(deps: LoopDeps, store: LoopStore | None = None) -> APIRouter:
                     state = {"created_at": doc.get("created_at"), "next": 0, "done": False}
                 waiting.append((doc, state))
             waiting.sort(key=lambda pair: pair[1]["next"])  # new documents first, then the ones half read
-            successes, failures = 0, []  # failures: (document id, state, chunk index, error)
+            failures = []  # counted failures: (document id, state, chunk index, error)
             stopped = False
             for listed, state in waiting[: body.documents]:
                 if stopped:
@@ -377,14 +385,15 @@ def build_router(deps: LoopDeps, store: LoopStore | None = None) -> APIRouter:
                         result = await loop.extract_from_chunk(listed, index + 1, text, deps.complete)
                     except Exception as error:  # noqa: BLE001 - the model failed: keep the cursor here, retry next round
                         brief = error_brief(error)
-                        logger.warning("loop round %s: extraction failed for document %s chunk %s: %s",
-                                       number, listed["id"], index + 1, brief)
+                        stopped = model_unavailable(error)
+                        logger.warning("loop round %s: extraction failed for document %s chunk %s (%s): %s",
+                                       number, listed["id"], index + 1,
+                                       "model unavailable" if stopped else "counted attempt", brief)
                         summary["errors"] += 1
                         summary["last_error"] = brief
-                        failures.append((listed["id"], state, index, brief))
-                        stopped = not successes and len(failures) >= BACKEND_DOWN_FAILURES
+                        if not stopped:
+                            failures.append((listed["id"], state, index, brief))
                         break
-                    successes += 1
                     extracted.append((listed, index + 1, result))
                     (state.get("attempts") or {}).pop(str(index), None)
                     cursor = index + 1
@@ -394,10 +403,9 @@ def build_router(deps: LoopDeps, store: LoopStore | None = None) -> APIRouter:
                 summary["documents"] += 1
             if stopped:
                 summary["stopped_early"] = "model_unavailable"
-                logger.warning("loop round %s: %s chunk extractions failed and none succeeded; model backend looks "
-                               "unavailable, reading stops until the next round", number, len(failures))
-            elif failures:
-                # The backend answered at least once (or failed only once): count the attempt; give up at the cap.
+                logger.warning("loop round %s: model backend unavailable; reading stops until the next round", number)
+            if failures:
+                # The model answered, but not usably for this chunk: count the attempt; give up at the cap.
                 for document_id, state, index, brief in failures:
                     attempts = state.setdefault("attempts", {})
                     attempts[str(index)] = int(attempts.get(str(index)) or 0) + 1
