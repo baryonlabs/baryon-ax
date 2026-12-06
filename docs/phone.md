@@ -26,7 +26,7 @@ This is a real SIP call made through Asterisk and the gateway. The audio the cal
 heard was transcribed afterwards with Whisper:
 
 ```
-비서  네, 비서입니다. 말씀하세요.
+비서  네, 슬라임입니다. 말씀하세요.
 나    열린 PR이랑 CI 상태 알려줘
 비서  깃허브를 확인하고 있어요.
 비서  열려있는 PR은 지금 하나도 없어요.
@@ -103,7 +103,7 @@ Alternatively, **⋮ → Use an auth key** accepts a one-time preauth key
 3. Linphone 6 registers itself with Android's call system (a self-managed phone account with Bluetooth, earpiece, speaker and wired routes), so calls already behave like normal phone calls in the car. Older versions have a Telecom manager switch under **Settings → Calls**.
 4. Add a contact named **비서** with the SIP address `sip:100@<server tailnet IP>`. Put it in favourites or add a home-screen shortcut, so starting a call is one tap.
 
-In the car, connect Bluetooth as usual and call **비서**. You hear "네, 비서입니다. 말씀하세요."
+In the car, connect Bluetooth as usual and call **비서**. You hear "네, 슬라임입니다. 말씀하세요."
 
 ## Tips
 

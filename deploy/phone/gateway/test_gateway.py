@@ -133,7 +133,7 @@ def test_call_greets_hears_answers_and_hangs_up() -> None:
     async def run() -> None:
         speech, secretary = FakeSpeech(["열린 PR 알려줘"]), FakeSecretary({})
         server, writer, received, collector, calls = await start_call(speech, secretary)
-        await wait_for(lambda: speech.spoken[:1] == ["네, 비서입니다. 말씀하세요."])
+        await wait_for(lambda: speech.spoken[:1] == ["네, 슬라임입니다. 말씀하세요."])
         await send(writer, LOUD, 20)
         await send(writer, QUIET, 12)
         await wait_for(lambda: secretary.turns == ["열린 PR 알려줘"])
@@ -296,7 +296,7 @@ def test_phantom_transcripts_are_recognised(text: str, phantom: bool) -> None:
 @pytest.mark.parametrize("a,b,expected", [
     ("열려 있는 PR은 하나도", "지금 열려 있는 PR은 하나도 없어요.", True),
     ("메일 알려줘", "지금 열려 있는 PR은 하나도 없어요.", False),
-    ("네", "네, 비서입니다. 말씀하세요.", False),
+    ("네", "네, 슬라임입니다. 말씀하세요.", False),
 ])
 def test_echo_similarity(a: str, b: str, expected: bool) -> None:
     assert (gateway.similar(a, b) >= gateway.ECHO_SIMILARITY) is expected

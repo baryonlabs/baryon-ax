@@ -10,7 +10,7 @@
 **온프레미스 · 모델 비종속 · 소스 공개** 엔터프라이즈 AI 플랫폼
 
 📱 **바리온 비서 앱**: 운전 중에도 전화 한 통으로 요약을 듣고 일을 맡깁니다.<br>
-"네, 비서입니다. 말씀하세요." 하고 받으면, 말로 묻고 말로 시키면 됩니다. 음성은 사내 서버에서만 처리합니다.
+"네, 슬라임입니다. 말씀하세요." 하고 받으면, 말로 묻고 말로 시키면 됩니다. 음성은 사내 서버에서만 처리합니다.
 
 [![Release](https://img.shields.io/github/v/release/baryonlabs/baryon-ax?label=release&color=1f6f5c)](https://github.com/baryonlabs/baryon-ax/releases/latest)
 [![License: Community 1.0](https://img.shields.io/badge/license-Community%201.0%20%2B%20Commercial-1f6f5c)](docs/licensing.md)
@@ -321,7 +321,7 @@ curl -s http://localhost:8000/health             # 버전과 연결 상태 확�
 운전 중이거나 손이 바쁠 때, 전화 한 통으로 요약을 듣고 일을 맡깁니다. 음성은 사내 서버에서만 처리됩니다.
 
 ```text
-📞 비서  네, 비서입니다. 말씀하세요.
+📞 비서  네, 슬라임입니다. 말씀하세요.
 🙂 나    열린 PR이랑 CI 상태 알려줘
 📞 비서  (띠링) 열린 PR은 두 개예요. CI는 모두 통과했어요. …
 🙂 나    로그인 버그 고쳐서 테스트 통과시켜 줘
@@ -945,7 +945,7 @@ API_BASE=http://127.0.0.1:8000 REQUIRE_FULL=1 python3 scripts/smoke_full_stack.p
 <a id="english"></a>
 ## English
 
-**Baryon AX** is an on-premises, model-agnostic, source-available platform for enterprise AI agents that answer from your documents with citations and **ask experts first** for the tacit knowledge that was never written down. It ships with **바리온 비서**, an Android app you call like a person ("네, 비서입니다. 말씀하세요."): hear summaries and hand off work by voice while driving, with speech processed only on your own servers.
+**Baryon AX** is an on-premises, model-agnostic, source-available platform for enterprise AI agents that answer from your documents with citations and **ask experts first** for the tacit knowledge that was never written down. It ships with **바리온 비서**, an Android app you call like a person ("네, 슬라임입니다. 말씀하세요."): hear summaries and hand off work by voice while driving, with speech processed only on your own servers.
 
 - **Grounded answers**: streaming chat with source, chunk, and quote citations; a warning instead of a guess when evidence is missing; organization and role ACLs applied before retrieval reaches the model.
 - **Korean-document ready**: MIME-based routing to kordoc (HWP/HWPX, plus DOCX/PDF/XLSX when docling is not deployed), docling (PDF/Office/images), and Tika; structure-aware chunking; hybrid retrieval (Qdrant vectors + lexical, the default), which finds the source for reworded questions 91% of the time vs 39% for word matching ([benchmark](docs/retrieval.md#bench)).
