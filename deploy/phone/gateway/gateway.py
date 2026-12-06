@@ -731,6 +731,62 @@ def relay_error(code: str, message: str, retry: str, request_id: object = None) 
     return result
 
 
+STATUS_TIMEOUT = 4.0
+BRAIN_STATES = {"ok", "down", "unknown"}
+BRAIN_REASONS = {"", "all_backends_down", "last_turn_failed"}
+
+
+def _short(value: object, limit: int = 60) -> str:
+    """A name or model from the secretary, kept to plain short text (never a URL)."""
+    text = re.sub(r"[^\w.:/@+-]", "", str(value or ""))[:limit]
+    return "" if "://" in text else text
+
+
+def _ms(value: object) -> int | None:
+    return int(value) if isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0 else None
+
+
+async def gateway_status(client: httpx.AsyncClient, base_url: str) -> dict:
+    """The app's connection indicator. Reaching this function already proves the phone reaches the gateway;
+    this adds whether the gateway reaches the secretary (and how fast) and the secretary's brain report
+    (GET /v1/status), copied field by field so nothing else (a URL, a key, an error body) passes through."""
+    started = time.perf_counter()
+    secretary: dict[str, Any] = {"state": "down", "reason": "unreachable", "latency_ms": None}
+    brain: dict[str, Any] = {"state": "unknown", "reason": "", "active": "", "model": "", "latency_ms": None}
+    backends: list[dict] = []
+    last_turn = None
+    try:
+        response = await client.get(base_url + "/v1/status", timeout=STATUS_TIMEOUT)
+        secretary["latency_ms"] = int((time.perf_counter() - started) * 1000)
+        if response.status_code == 404:  # a secretary from before /v1/status: alive, brain not reported
+            secretary.update(state="ok", reason="")
+        elif response.status_code in {401, 403}:
+            secretary.update(state="down", reason="forbidden")
+        elif response.status_code >= 400:
+            secretary.update(state="down", reason="error")
+        else:
+            report = response.json()
+            secretary.update(state="ok", reason="")
+            raw = report.get("brain") if isinstance(report.get("brain"), dict) else {}
+            brain = {"state": raw.get("state") if raw.get("state") in BRAIN_STATES else "unknown",
+                     "reason": raw.get("reason") if raw.get("reason") in BRAIN_REASONS else "",
+                     "active": _short(raw.get("active")), "model": _short(raw.get("model")),
+                     "latency_ms": _ms(raw.get("latency_ms"))}
+            backends = [{"name": _short(item.get("name")), "model": _short(item.get("model")),
+                         "state": item.get("state") if item.get("state") in BRAIN_STATES else "unknown",
+                         "latency_ms": _ms(item.get("latency_ms"))}
+                        for item in (report.get("backends") or [])[:8] if isinstance(item, dict)]
+            turn = report.get("last_turn")
+            if isinstance(turn, dict):
+                last_turn = {"backend": _short(turn.get("backend")), "ok": turn.get("ok") is True,
+                             "at": turn.get("at") if isinstance(turn.get("at"), (int, float)) else None,
+                             "first_response_ms": _ms(turn.get("first_response_ms"))}
+    except (httpx.HTTPError, ValueError, AttributeError):
+        secretary.update(state="down", reason="unreachable")
+    return {"gateway": {"state": "ok"}, "secretary": secretary, "brain": brain, "backends": backends,
+            "last_turn": last_turn, "checked_at": round(time.time(), 3)}
+
+
 async def settings_request(client: httpx.AsyncClient, base_url: str, message: str) -> dict:
     """One request from the app's "슬라임에게 알려 주기" screen, relayed to the secretary.
     Only these operations pass; the device token never reaches the secretary, and the secretary
@@ -740,6 +796,8 @@ async def settings_request(client: httpx.AsyncClient, base_url: str, message: st
     except ValueError:
         return relay_error("invalid_input", "요청을 처리할 수 없어요.", "입력을 확인한 뒤 다시 시도해 주세요.")
     request_id = request.get("id")
+    if request.get("op") == "status.get":  # answered by the gateway itself (gateway_status)
+        return {"id": request_id, "ok": True, "data": await gateway_status(client, base_url)}
     op = SETTINGS_OPS.get(str(request.get("op", "")))
     if not op:
         return relay_error("forbidden", "허용되지 않은 요청이에요.", "지원되는 기능을 사용해 주세요.", request_id)

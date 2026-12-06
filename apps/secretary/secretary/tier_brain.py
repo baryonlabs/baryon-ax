@@ -62,6 +62,7 @@ class TierClient:
         self._pending: str | None = None
         self._call: asyncio.Task | None = None
         self._interrupted = False
+        self.last_tier = ""  # the tier that gave the last answer, for GET /v1/status (status.py)
 
     async def connect(self) -> None:
         return None
@@ -102,6 +103,7 @@ class TierClient:
             raise RuntimeError(UNAVAILABLE) from None
         finally:
             self._call = None
+        self.last_tier = answer.tier
         self.history += [{"role": "user", "content": text}, {"role": "assistant", "content": answer.text}]
         yield StreamEvent(answer.text)
         yield ResultMessage(answer.tier)

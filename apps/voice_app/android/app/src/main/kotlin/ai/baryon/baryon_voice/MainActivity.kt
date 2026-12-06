@@ -157,7 +157,7 @@ class MainActivity : FlutterActivity() {
                 "secretary" -> {
                     val token = prefs().getString("token", "").orEmpty()
                     if (token.isBlank()) {
-                        result.success("""{"ok":false,"error":{"code":"forbidden","message":"기기 토큰이 없어요.","retry":"설정에서 기기 토큰을 확인해 주세요."}}""")
+                        result.success("""{"ok":false,"where":"app","error":{"code":"no_token","message":"기기 토큰이 없어요.","retry":"설정에서 기기 토큰을 확인해 주세요."}}""")
                     } else {
                         val body = org.json.JSONObject(call.argument<String>("request") ?: "{}")
                         SecretarySettings.request(prefs().getString("server", DEFAULT_SERVER).orEmpty(), token, body) {

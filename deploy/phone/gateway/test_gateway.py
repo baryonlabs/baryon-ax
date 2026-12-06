@@ -635,6 +635,59 @@ def test_settings_requests_are_relayed_to_the_secretary_and_nothing_else() -> No
     asyncio.run(run())
 
 
+def test_status_reports_gateway_secretary_and_brain_without_leaking_anything() -> None:
+    import httpx
+
+    report = {"ok": True, "checked_at": 1.0, "secret": "sk-should-not-pass",
+              "brain": {"state": "ok", "reason": "", "active": "b300", "model": "baryon-ax-qwen", "latency_ms": 4,
+                        "url": "http://b300:8021"},
+              "backends": [{"name": "b300", "model": "baryon-ax-qwen", "state": "ok", "latency_ms": 4,
+                            "base_url": "http://b300:8021", "token": "k"},
+                           {"name": "openrouter", "model": "http://evil/x", "state": "weird", "latency_ms": "slow"}],
+              "last_turn": {"backend": "b300", "ok": True, "at": 2.0, "first_response_ms": 900}}
+    answers = {"mode": "ok"}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/v1/status"
+        if answers["mode"] == "down":
+            raise httpx.ConnectError("refused")
+        if answers["mode"] == "old":
+            return httpx.Response(404, json={"detail": "Not Found"})
+        if answers["mode"] == "key":
+            return httpx.Response(401, json={"error": {"code": "forbidden"}})
+        return httpx.Response(200, json=report)
+
+    async def run() -> None:
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        ask = lambda: gateway.settings_request(client, "http://secretary", '{"id": 3, "op": "status.get"}')
+        answer = await ask()
+        assert answer["id"] == 3 and answer["ok"] is True
+        data = answer["data"]
+        assert data["gateway"] == {"state": "ok"}
+        assert data["secretary"]["state"] == "ok" and isinstance(data["secretary"]["latency_ms"], int)
+        assert data["brain"] == {"state": "ok", "reason": "", "active": "b300", "model": "baryon-ax-qwen",
+                                 "latency_ms": 4}
+        assert data["backends"][1] == {"name": "openrouter", "model": "", "state": "unknown", "latency_ms": None}
+        assert data["last_turn"]["first_response_ms"] == 900
+        text = json.dumps(data)
+        for leak in ("http", "sk-should-not-pass", "token", "base_url", "url"):
+            assert leak not in text
+
+        answers["mode"] = "down"
+        data = (await ask())["data"]
+        assert data["gateway"]["state"] == "ok"
+        assert data["secretary"] == {"state": "down", "reason": "unreachable", "latency_ms": None}
+        assert data["brain"]["state"] == "unknown"
+
+        answers["mode"] = "old"
+        data = (await ask())["data"]
+        assert data["secretary"]["state"] == "ok" and data["brain"]["state"] == "unknown"
+
+        answers["mode"] = "key"
+        assert (await ask())["data"]["secretary"]["reason"] == "forbidden"
+    asyncio.run(run())
+
+
 def test_notifications_reach_every_phone_and_wait_for_an_ack() -> None:
     import httpx
 

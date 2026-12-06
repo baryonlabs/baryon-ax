@@ -47,7 +47,8 @@ object SecretarySettings {
                     JSONObject().put("code", "unavailable").put("message", "서버에 연결할 수 없어요.")
                         .put("retry", "잠시 후 다시 시도해 주세요.")
                 }
-                answer(JSONObject().put("ok", false).put("error", failure).toString())
+                // "where": "app" — the phone never reached the gateway (the connection indicator tells these apart).
+                answer(JSONObject().put("ok", false).put("where", "app").put("error", failure).toString())
             }
         })
     }
