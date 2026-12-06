@@ -12,6 +12,7 @@ import 'alerts_settings.dart';
 import 'board.dart';
 import 'cards.dart';
 import 'face.dart';
+import 'mic_activity.dart';
 import 'secretary_page.dart';
 import 'update_ui.dart';
 
@@ -483,6 +484,16 @@ class _CallScreenState extends State<CallScreen> {
     return FaceMood.idle;
   }
 
+  /// What the microphone is doing, shown around 슬라임 and the mic button (mic_activity.dart).
+  MicActivity get micActivity => micActivityOf(
+    listening: recording || dictating || (inCall && line != Line.connecting),
+    muted: line == Line.muted && !recording,
+    speech: hearing && !recording,
+    level: micInput,
+  );
+
+  double get micInput => recording ? recordLevel : micLevel;
+
   /// The face floats over the conversation; drag it anywhere, tap to make it bigger or smaller.
   Widget floatingFace(BoxConstraints box) {
     final size = faceLarge ? 168.0 : 96.0;
@@ -499,14 +510,19 @@ class _CallScreenState extends State<CallScreen> {
         onTap: () => setState(() => faceLarge = !faceLarge),
         onPanUpdate: (drag) =>
             setState(() => facePosition = clamped + drag.delta),
-        child: FloatingFace(
+        child: MicActivityRing(
+          activity: micActivity,
+          level: micInput,
           size: size,
-          state: FaceState(
-            mood: faceMood,
-            mic: hearing || recording
-                ? (recording ? recordLevel : micLevel)
-                : 0,
-            voice: speaking ? voiceLevel : 0,
+          child: FloatingFace(
+            size: size,
+            state: FaceState(
+              mood: faceMood,
+              mic: hearing || recording
+                  ? (recording ? recordLevel : micLevel)
+                  : 0,
+              voice: speaking ? voiceLevel : 0,
+            ),
           ),
         ),
       ),
@@ -1553,14 +1569,22 @@ class _CallScreenState extends State<CallScreen> {
                         ),
                       ),
                       const SizedBox(height: 8),
-                      FloatingActionButton.small(
-                        heroTag: 'mute',
-                        tooltip: line == Line.muted ? '마이크 켜기' : '마이크 끄기',
-                        onPressed: () => _channel.invokeMethod('mute', {
-                          'muted': line != Line.muted,
-                        }),
-                        child: Icon(
-                          line == Line.muted ? Icons.mic_off : Icons.mic,
+                      MicActivityRing(
+                        key: const Key('mic-button-ring'),
+                        activity: micActivity,
+                        level: micInput,
+                        size: 56,
+                        badge: false,
+                        radius: 0.4,
+                        child: FloatingActionButton.small(
+                          heroTag: 'mute',
+                          tooltip: line == Line.muted ? '마이크 켜기' : '마이크 끄기',
+                          onPressed: () => _channel.invokeMethod('mute', {
+                            'muted': line != Line.muted,
+                          }),
+                          child: Icon(
+                            line == Line.muted ? Icons.mic_off : Icons.mic,
+                          ),
                         ),
                       ),
                       const SizedBox(height: 8),
